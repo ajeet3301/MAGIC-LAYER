@@ -517,12 +517,12 @@ async function extractSAMObjects(
   const layers: LayerItem[] = []
   const totalPixels = width * height
 
-  // 4x3 grid points avoiding extreme 8% borders
-  const cols = 4
-  const rows = 3
+  // 5x4 grid points (20 probes) to discover as many distinct objects as possible
+  const cols = 5
+  const rows = 4
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      if (abortRef.current || layers.length >= 8) break
+      if (abortRef.current || layers.length >= 20) break
       const px = Math.round(((c + 0.5) / cols) * width)
       const py = Math.round(((r + 0.5) / rows) * height)
 
@@ -544,7 +544,7 @@ async function extractSAMObjects(
         for (let i = 1; i < scores.length; i++) {
           if (scores[i] > scores[bestIdx]) bestIdx = i
         }
-        if (scores[bestIdx] < 0.78) continue
+        if (scores[bestIdx] < 0.72) continue
 
         const masks = await cachedSamProcessor.post_process_masks(
           outputs.pred_masks,
@@ -579,9 +579,9 @@ async function extractSAMObjects(
           }
         }
 
-        // Keep only distinct objects (1.2% .. 55% of image, < 45% overlap)
-        if (area < totalPixels * 0.012 || area > totalPixels * 0.55) continue
-        if (overlap / area > 0.45) continue
+        // Keep distinct objects (0.4% .. 55% of image, < 55% overlap)
+        if (area < totalPixels * 0.004 || area > totalPixels * 0.55) continue
+        if (overlap / area > 0.55) continue
         if (minX >= maxX || minY >= maxY) continue
 
         const bw = maxX - minX + 1
@@ -727,29 +727,27 @@ export function useSegmentation() {
           combinedMask = extracted.mask
         }
 
-        // Step 2B: Multi-object SAM discovery so complex scenes separate into individual objects (not just 1 merged subject)
-        if (objectLayers.length <= 1) {
-          setProcessing({
-            status: 'processing',
-            message: 'Magic happening…',
-            percentage: 68,
-          })
-          try {
-            const samResult = await extractSAMObjects(
-              imageUrl,
-              origData,
-              new Uint8Array(width * height),
-              width,
-              height,
-              abortRef
-            )
-            if (samResult.layers.length > objectLayers.length) {
-              objectLayers = samResult.layers
-              combinedMask = samResult.mask
-            }
-          } catch (samErr) {
-            console.warn('Multi-object SAM discovery skipped:', samErr)
+        // Step 2B: Always run multi-object SAM discovery to separate all distinct objects into individual layers
+        setProcessing({
+          status: 'processing',
+          message: 'Magic happening…',
+          percentage: 68,
+        })
+        try {
+          const samResult = await extractSAMObjects(
+            imageUrl,
+            origData,
+            new Uint8Array(width * height),
+            width,
+            height,
+            abortRef
+          )
+          if (samResult.layers.length >= objectLayers.length) {
+            objectLayers = samResult.layers
+            combinedMask = samResult.mask
           }
+        } catch (samErr) {
+          console.warn('Multi-object SAM discovery skipped:', samErr)
         }
 
         // Step 3: Residual graphic/shape element extraction (uniform-background badges/logos only)
