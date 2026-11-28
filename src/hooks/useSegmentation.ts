@@ -480,6 +480,157 @@ function analyzeAndMaskText(
   }
 }
 
+const SAM_MODEL_ID = 'Xenova/slimsam-77-uniform'
+let cachedSamModel: any = null
+let cachedSamProcessor: any = null
+
+/**
+ * Automatic multi-object discovery using SlimSAM grid prompting.
+ * Probes a 4x3 grid and extracts distinct non-overlapping objects into separate layers.
+ */
+async function extractSAMObjects(
+  imageUrl: string,
+  origData: Uint8ClampedArray,
+  existingMask: Uint8Array,
+  width: number,
+  height: number,
+  abortRef: React.MutableRefObject<boolean>
+): Promise<{ layers: LayerItem[]; mask: Uint8Array }> {
+  const { SamModel, AutoProcessor, RawImage } = await import('@huggingface/transformers')
+  const hasWebGPU = typeof navigator !== 'undefined' && 'gpu' in navigator
+
+  if (!cachedSamProcessor) {
+    cachedSamProcessor = await AutoProcessor.from_pretrained(SAM_MODEL_ID)
+  }
+  if (!cachedSamModel) {
+    cachedSamModel = await SamModel.from_pretrained(SAM_MODEL_ID, {
+      device: hasWebGPU ? 'webgpu' : 'wasm',
+      dtype: hasWebGPU ? 'fp16' : 'q8',
+    })
+  }
+
+  const rawImg = await RawImage.fromURL(imageUrl)
+  const processed = await cachedSamProcessor(rawImg)
+  const embeddings = await cachedSamModel.get_image_embeddings(processed)
+
+  const samMask = new Uint8Array(existingMask)
+  const layers: LayerItem[] = []
+  const totalPixels = width * height
+
+  // 4x3 grid points avoiding extreme 8% borders
+  const cols = 4
+  const rows = 3
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (abortRef.current || layers.length >= 8) break
+      const px = Math.round(((c + 0.5) / cols) * width)
+      const py = Math.round(((r + 0.5) / rows) * height)
+
+      // Skip if already covered by a previously extracted object
+      if (samMask[py * width + px] === 1) continue
+
+      try {
+        const promptInputs = await cachedSamProcessor(rawImg, {
+          input_points: [[[px, py]]],
+          input_labels: [[1]],
+        })
+        const outputs = await cachedSamModel({
+          ...embeddings,
+          input_points: promptInputs.input_points,
+          input_labels: promptInputs.input_labels,
+        })
+        const scores: Float32Array = outputs.iou_scores.data
+        let bestIdx = 0
+        for (let i = 1; i < scores.length; i++) {
+          if (scores[i] > scores[bestIdx]) bestIdx = i
+        }
+        if (scores[bestIdx] < 0.78) continue
+
+        const masks = await cachedSamProcessor.post_process_masks(
+          outputs.pred_masks,
+          processed.original_sizes,
+          processed.reshaped_input_sizes
+        )
+        const maskTensor = masks[0][0]
+        const maskH = maskTensor.dims[1]
+        const maskW = maskTensor.dims[2]
+        const maskData: Uint8Array | Float32Array = maskTensor.data
+        const offset = bestIdx * maskW * maskH
+
+        const bin = new Uint8Array(totalPixels)
+        let area = 0
+        let overlap = 0
+        let minX = width, minY = height, maxX = 0, maxY = 0
+
+        for (let y = 0; y < height; y++) {
+          const my = Math.min(maskH - 1, Math.floor((y / height) * maskH))
+          for (let x = 0; x < width; x++) {
+            const mx = Math.min(maskW - 1, Math.floor((x / width) * maskW))
+            if (maskData[offset + my * maskW + mx] > 0) {
+              const oi = y * width + x
+              bin[oi] = 1
+              area++
+              if (samMask[oi] === 1) overlap++
+              if (x < minX) minX = x
+              if (y < minY) minY = y
+              if (x > maxX) maxX = x
+              if (y > maxY) maxY = y
+            }
+          }
+        }
+
+        // Keep only distinct objects (1.2% .. 55% of image, < 45% overlap)
+        if (area < totalPixels * 0.012 || area > totalPixels * 0.55) continue
+        if (overlap / area > 0.45) continue
+        if (minX >= maxX || minY >= maxY) continue
+
+        const bw = maxX - minX + 1
+        const bh = maxY - minY + 1
+        const cropCanvas = document.createElement('canvas')
+        cropCanvas.width = bw
+        cropCanvas.height = bh
+        const cropCtx = cropCanvas.getContext('2d')!
+        const cropImg = cropCtx.createImageData(bw, bh)
+
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            const oi = (minY + y) * width + (minX + x)
+            if (bin[oi] === 1) {
+              const src = oi * 4
+              const dst = (y * bw + x) * 4
+              cropImg.data[dst] = origData[src]
+              cropImg.data[dst + 1] = origData[src + 1]
+              cropImg.data[dst + 2] = origData[src + 2]
+              cropImg.data[dst + 3] = origData[src + 3] || 255
+              samMask[oi] = 1
+            }
+          }
+        }
+
+        cropCtx.putImageData(decontaminateEdges(cropImg), 0, 0)
+        layers.push({
+          id: generateId('sam'),
+          name: `Object ${layers.length + 1}`,
+          type: 'image',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          x: minX,
+          y: minY,
+          width: bw,
+          height: bh,
+          rotation: 0,
+          imageData: cropCanvas.toDataURL('image/png'),
+        })
+      } catch {
+        // Continue to next grid point
+      }
+    }
+  }
+
+  return { layers, mask: samMask }
+}
+
 export function useSegmentation() {
   const { setProcessing, setLayers, setSelectedLayerId, setCanvasSize, setOriginalImageUrl, pushHistory } =
     useEditorStore()
@@ -574,6 +725,31 @@ export function useSegmentation() {
           const extracted = extractForegroundObjects(fgData, origData, width, height)
           objectLayers = extracted.layers
           combinedMask = extracted.mask
+        }
+
+        // Step 2B: Multi-object SAM discovery so complex scenes separate into individual objects (not just 1 merged subject)
+        if (objectLayers.length <= 1) {
+          setProcessing({
+            status: 'processing',
+            message: 'Magic happening…',
+            percentage: 68,
+          })
+          try {
+            const samResult = await extractSAMObjects(
+              imageUrl,
+              origData,
+              new Uint8Array(width * height),
+              width,
+              height,
+              abortRef
+            )
+            if (samResult.layers.length > objectLayers.length) {
+              objectLayers = samResult.layers
+              combinedMask = samResult.mask
+            }
+          } catch (samErr) {
+            console.warn('Multi-object SAM discovery skipped:', samErr)
+          }
         }
 
         // Step 3: Residual graphic/shape element extraction (uniform-background badges/logos only)
