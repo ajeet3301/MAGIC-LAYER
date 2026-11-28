@@ -8,24 +8,33 @@ import {
   ZoomOut,
   Maximize2,
   Layers,
-  ScanText,
-  Archive,
-  Home,
   Trash2,
   Copy,
-  Wand2,
+  Grid,
+  Ruler,
+  Magnet,
+  Save,
+  FolderOpen,
+  Moon,
+  Sun,
+  Bold,
+  FlipHorizontal,
+  FlipVertical,
+  ArrowUp,
+  ArrowDown,
+  Lock,
 } from 'lucide-react'
-import JSZip from 'jszip'
 import CanvasEditor from '../components/editor/CanvasEditor'
-import LayersPanel from '../components/editor/LayersPanel'
+import LeftSidebar from '../components/editor/LeftSidebar'
 import PropertiesPanel from '../components/editor/PropertiesPanel'
 import ProcessingOverlay from '../components/upload/ProcessingOverlay'
 import { useEditorStore } from '../store/editorStore'
-import { useOCR } from '../hooks/useOCR'
 import { useSAM } from '../hooks/useSAM'
-import { exportLayersToPsd } from '../utils/exportPsd'
-
-type ExportFormat = 'png' | 'jpg' | 'psd' | 'zip'
+import { runExport } from '../utils/exportAll'
+import { exportProjectToJson, loadProjectFromIDB, parseProjectJson } from '../utils/storage'
+import { inpaintBackground, dilateMask } from '../utils/inpaint'
+import { GOOGLE_FONTS, loadGoogleFont } from '../utils/fonts'
+import type { ExportFormat } from '../types'
 
 function ToolbarButton({
   onClick,
@@ -48,15 +57,15 @@ function ToolbarButton({
       disabled={disabled}
       title={label}
       className={`
-        flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors
+        flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors shrink-0
         disabled:opacity-40 disabled:cursor-not-allowed
-        ${active ? 'bg-black text-white' : ''}
-        ${danger ? 'hover:bg-neutral-200 hover:text-black text-neutral-600' : ''}
-        ${!active && !danger ? 'hover:bg-neutral-100 text-neutral-600 hover:text-black' : ''}
+        ${active ? 'bg-violet-600 text-white' : ''}
+        ${danger ? 'hover:bg-red-500/15 hover:text-red-600 text-neutral-600' : ''}
+        ${!active && !danger ? 'hover:bg-neutral-100/80 text-neutral-600 hover:text-black' : ''}
       `}
     >
       <Icon className="w-3.5 h-3.5" />
-      <span className="hidden sm:inline">{label}</span>
+      {label && <span className="hidden lg:inline">{label}</span>}
     </button>
   )
 }
@@ -65,31 +74,65 @@ export default function EditorPage() {
   const navigate = useNavigate()
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<any>(null)
+  const jsonInputRef = useRef<HTMLInputElement>(null)
   const [containerSize, setContainerSize] = useState({ width: 800, height: 600 })
   const [showExportMenu, setShowExportMenu] = useState(false)
+  const [exportScale, setExportScale] = useState<1 | 2 | 4>(2)
   const [magicSelectMode, setMagicSelectMode] = useState(false)
+  const [eraserMode, setEraserMode] = useState(false)
   const [zoomMultiplier, setZoomMultiplier] = useState(1)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; layerId: string | null } | null>(null)
 
   const { extractAtPoint } = useSAM()
 
   const {
     layers,
     selectedLayerId,
+    selectedLayerIds,
     canvasWidth,
     canvasHeight,
-    originalImageUrl,
+    showGrid,
+    setShowGrid,
+    showRulers,
+    setShowRulers,
+    snapToGuides,
+    setSnapToGuides,
+    darkMode,
+    setDarkMode,
     undo,
     redo,
     canUndo,
     canRedo,
-    removeLayer,
+    addLayer,
+    updateLayer,
+    reorderLayers,
+    removeSelectedLayers,
     duplicateLayer,
+    copySelectedLayers,
+    pasteClipboard,
+    groupSelectedLayers,
+    ungroupLayer,
+    nudgeSelectedLayers,
+    setSelectedLayerId,
+    loadEditorProject,
     processing,
     setProcessing,
-    reset,
+    toast,
+    showToast,
   } = useEditorStore()
 
-  const { extractText } = useOCR()
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId)
+
+  // Auto-restore last IndexedDB session if editor opened empty
+  useEffect(() => {
+    if (layers.length > 0) return
+    loadProjectFromIDB().then((saved) => {
+      if (saved && saved.layers.length > 0) {
+        loadEditorProject(saved)
+        showToast('Restored last auto-saved project', 'info')
+      }
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Measure container
   useEffect(() => {
@@ -105,253 +148,459 @@ export default function EditorPage() {
     return () => ro.disconnect()
   }, [])
 
+  // Clipboard image paste (Ctrl+V with OS image)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items
+      if (!items) return
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile()
+          if (!blob) continue
+          const reader = new FileReader()
+          reader.onloadend = () => {
+            const dataUrl = reader.result as string
+            const img = new Image()
+            img.onload = () => {
+              const ratio = Math.min(1, (canvasWidth * 0.6) / img.naturalWidth, (canvasHeight * 0.6) / img.naturalHeight)
+              const w = Math.round(img.naturalWidth * ratio)
+              const h = Math.round(img.naturalHeight * ratio)
+              const id = `paste-${Date.now()}`
+              addLayer({
+                id,
+                name: 'Pasted Image',
+                type: 'image',
+                visible: true,
+                locked: false,
+                opacity: 1,
+                x: Math.round((canvasWidth - w) / 2),
+                y: Math.round((canvasHeight - h) / 2),
+                width: w,
+                height: h,
+                rotation: 0,
+                imageData: dataUrl,
+              })
+              setSelectedLayerId(id)
+              showToast('Pasted image from clipboard', 'success')
+            }
+            img.src = dataUrl
+          }
+          reader.readAsDataURL(blob)
+          break
+        }
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [addLayer, canvasWidth, canvasHeight, setSelectedLayerId, showToast])
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && magicSelectMode) {
+      const tag = (e.target as HTMLElement).tagName
+      const isEditingInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+
+      if (e.key === 'Escape') {
         setMagicSelectMode(false)
+        setEraserMode(false)
+        setContextMenu(null)
         return
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+      if (isEditingInput) return
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) redo()
         else undo()
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'y') {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault()
         redo()
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const tag = (e.target as HTMLElement).tagName
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && selectedLayerId) {
-          e.preventDefault()
-          removeLayer(selectedLayerId)
-        }
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'd' && selectedLayerId) {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault()
+        copySelectedLayers()
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        pasteClipboard()
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedLayerId) {
         e.preventDefault()
         duplicateLayer(selectedLayerId)
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        e.preventDefault()
+        if (e.shiftKey && selectedLayerId) ungroupLayer(selectedLayerId)
+        else groupSelectedLayers()
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedLayerIds.length > 0) {
+          e.preventDefault()
+          removeSelectedLayers()
+        }
+      } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        if (selectedLayerIds.length > 0) {
+          e.preventDefault()
+          const step = e.shiftKey ? 10 : 1
+          if (e.key === 'ArrowUp') nudgeSelectedLayers(0, -step)
+          if (e.key === 'ArrowDown') nudgeSelectedLayers(0, step)
+          if (e.key === 'ArrowLeft') nudgeSelectedLayers(-step, 0)
+          if (e.key === 'ArrowRight') nudgeSelectedLayers(step, 0)
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [undo, redo, removeLayer, duplicateLayer, selectedLayerId, magicSelectMode])
+  }, [
+    undo,
+    redo,
+    copySelectedLayers,
+    pasteClipboard,
+    duplicateLayer,
+    groupSelectedLayers,
+    ungroupLayer,
+    removeSelectedLayers,
+    nudgeSelectedLayers,
+    selectedLayerId,
+    selectedLayerIds,
+  ])
+
+  // Magic Eraser Brush stroke -> non-destructive inpainted new layer
+  const handleEraserStroke = useCallback(
+    async (points: number[]) => {
+      const target =
+        (selectedLayer?.type === 'image' || selectedLayer?.type === 'background') && selectedLayer.imageData
+          ? selectedLayer
+          : layers.find((l) => l.imageData)
+      if (!target?.imageData) {
+        showToast('Select an image layer to erase from', 'info')
+        return
+      }
+      setProcessing({ status: 'processing', message: 'Magic erasing…', percentage: 60 })
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image()
+          el.crossOrigin = 'anonymous'
+          el.onload = () => resolve(el)
+          el.onerror = reject
+          el.src = target.imageData!
+        })
+
+        const w = img.naturalWidth || Math.round(target.width)
+        const h = img.naturalHeight || Math.round(target.height)
+        const c = document.createElement('canvas')
+        c.width = w
+        c.height = h
+        const ctx = c.getContext('2d')!
+        ctx.drawImage(img, 0, 0, w, h)
+        const origData = ctx.getImageData(0, 0, w, h).data
+
+        const maskCanvas = document.createElement('canvas')
+        maskCanvas.width = w
+        maskCanvas.height = h
+        const mCtx = maskCanvas.getContext('2d')!
+        mCtx.strokeStyle = '#ffffff'
+        mCtx.lineWidth = Math.max(12, 28 * (w / Math.max(1, target.width)))
+        mCtx.lineCap = 'round'
+        mCtx.lineJoin = 'round'
+        mCtx.beginPath()
+        for (let i = 0; i < points.length; i += 2) {
+          const lx = ((points[i] - target.x) / Math.max(1, target.width)) * w
+          const ly = ((points[i + 1] - target.y) / Math.max(1, target.height)) * h
+          if (i === 0) mCtx.moveTo(lx, ly)
+          else mCtx.lineTo(lx, ly)
+        }
+        mCtx.stroke()
+
+        const mData = mCtx.getImageData(0, 0, w, h).data
+        const bin = new Uint8Array(w * h)
+        for (let i = 0; i < w * h; i++) {
+          if (mData[i * 4 + 3] > 30) bin[i] = 1
+        }
+        const dilated = dilateMask(bin, w, h, 3)
+        const inpainted = inpaintBackground(origData, dilated, w, h)
+        ctx.putImageData(inpainted, 0, 0)
+
+        const newId = `erased-${Date.now()}`
+        addLayer({
+          ...target,
+          id: newId,
+          name: `${target.name} (Erased)`,
+          type: 'image',
+          locked: false,
+          imageData: c.toDataURL('image/png'),
+        })
+        setSelectedLayerId(newId)
+        showToast('Created erased layer (original preserved)', 'success')
+      } catch {
+        showToast('Magic eraser failed', 'error')
+      } finally {
+        setProcessing({ status: 'idle', message: '', percentage: 0 })
+      }
+    },
+    [selectedLayer, layers, addLayer, setSelectedLayerId, setProcessing, showToast]
+  )
+
+  const handleDropOnCanvas = (e: React.DragEvent) => {
+    e.preventDefault()
+    const file = e.dataTransfer.files?.[0]
+    if (!file || !file.type.startsWith('image/')) return
+    const reader = new FileReader()
+    reader.onloadend = () => {
+      const dataUrl = reader.result as string
+      const img = new Image()
+      img.onload = () => {
+        const ratio = Math.min(1, (canvasWidth * 0.6) / img.naturalWidth, (canvasHeight * 0.6) / img.naturalHeight)
+        const w = Math.round(img.naturalWidth * ratio)
+        const h = Math.round(img.naturalHeight * ratio)
+        const id = `drop-${Date.now()}`
+        addLayer({
+          id,
+          name: file.name.replace(/\.[^/.]+$/, '').slice(0, 20),
+          type: 'image',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          x: Math.round((canvasWidth - w) / 2),
+          y: Math.round((canvasHeight - h) / 2),
+          width: w,
+          height: h,
+          rotation: 0,
+          imageData: dataUrl,
+        })
+        setSelectedLayerId(id)
+      }
+      img.src = dataUrl
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const handleSaveJson = useCallback(async () => {
+    const blob = await exportProjectToJson(layers, canvasWidth, canvasHeight)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `magic-layer-project-${Date.now()}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    showToast('Project JSON saved', 'success')
+  }, [layers, canvasWidth, canvasHeight, showToast])
+
+  const handleLoadJson = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0]
+      if (!file) return
+      try {
+        const proj = await parseProjectJson(file)
+        loadEditorProject(proj)
+        showToast(`Loaded "${proj.name}"`, 'success')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to load JSON', 'error')
+      }
+      e.target.value = ''
+    },
+    [loadEditorProject, showToast]
+  )
 
   const handleExport = useCallback(
     async (format: ExportFormat) => {
       setShowExportMenu(false)
-
-      if (format === 'psd') {
-        setProcessing({ status: 'processing', message: 'Building layered PSD…', percentage: 50 })
-        const psdBlob = await exportLayersToPsd(layers, canvasWidth, canvasHeight)
-        const url = URL.createObjectURL(psdBlob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `magic-layer-${Date.now()}.psd`
-        a.click()
-        URL.revokeObjectURL(url)
-        setProcessing({ status: 'done', message: 'PSD downloaded!', percentage: 100 })
-        setTimeout(() => setProcessing({ status: 'idle', message: '', percentage: 0 }), 2000)
-        return
+      setProcessing({ status: 'processing', message: `Exporting ${format.toUpperCase()}…`, percentage: 50 })
+      try {
+        await runExport(format, exportScale, stageRef.current, layers, canvasWidth, canvasHeight)
+        setProcessing({ status: 'done', message: `${format.toUpperCase()} exported!`, percentage: 100 })
+        setTimeout(() => setProcessing({ status: 'idle', message: '', percentage: 0 }), 1500)
+      } catch (err) {
+        setProcessing({ status: 'idle', message: '', percentage: 0 })
+        showToast(err instanceof Error ? err.message : 'Export failed', 'error')
       }
-
-      if (format === 'zip') {
-        setProcessing({ status: 'processing', message: 'Creating ZIP…', percentage: 10 })
-        const zip = new JSZip()
-        const folder = zip.folder('magic-layer-export')!
-
-        for (let i = 0; i < layers.length; i++) {
-          const layer = layers[i]
-          if (layer.type === 'image' && layer.imageData) {
-            const base64 = layer.imageData.split(',')[1]
-            folder.file(`${i + 1}_${layer.name.replace(/[^a-z0-9]/gi, '_')}.png`, base64, {
-              base64: true,
-            })
-          }
-          setProcessing({
-            status: 'processing',
-            message: `Packing layer ${i + 1}/${layers.length}…`,
-            percentage: Math.round(10 + (i / layers.length) * 80),
-          })
-          await new Promise((r) => setTimeout(r, 10))
-        }
-
-        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
-        const url = URL.createObjectURL(zipBlob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `magic-layer-export-${Date.now()}.zip`
-        a.click()
-        URL.revokeObjectURL(url)
-
-        setProcessing({ status: 'done', message: 'ZIP downloaded!', percentage: 100 })
-        setTimeout(() => setProcessing({ status: 'idle', message: '', percentage: 0 }), 2000)
-        return
-      }
-
-      // PNG / JPG: use Konva stage export
-      if (!stageRef.current) return
-      setProcessing({ status: 'processing', message: 'Exporting image…', percentage: 50 })
-
-      const dataUrl = stageRef.current.toDataURL({
-        mimeType: format === 'jpg' ? 'image/jpeg' : 'image/png',
-        pixelRatio: 2,
-        quality: 1,
-      })
-
-      const a = document.createElement('a')
-      a.href = dataUrl
-      a.download = `magic-layer-${Date.now()}.${format}`
-      a.click()
-
-      setProcessing({ status: 'done', message: 'Image downloaded!', percentage: 100 })
-      setTimeout(() => setProcessing({ status: 'idle', message: '', percentage: 0 }), 2000)
     },
-    [layers, canvasWidth, canvasHeight, setProcessing, stageRef]
+    [exportScale, layers, canvasWidth, canvasHeight, setProcessing, showToast]
   )
-
-  const handleOCR = useCallback(async () => {
-    const imageUrl = originalImageUrl ?? layers.find((l) => l.imageData)?.imageData
-    if (!imageUrl) return
-    await extractText(imageUrl, canvasWidth, canvasHeight)
-  }, [originalImageUrl, layers, extractText, canvasWidth, canvasHeight])
 
   const isProcessing =
     processing.status === 'processing' || processing.status === 'loading-model'
 
-  if (layers.length === 0) {
-    return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="text-center">
-          <Layers className="w-10 h-10 text-neutral-300 mx-auto mb-3" />
-          <h2 className="text-lg font-semibold text-black mb-4">No image loaded</h2>
-          <button
-            onClick={() => navigate('/magic-layers')}
-            className="px-5 py-2.5 rounded-lg text-sm font-medium text-white bg-black hover:bg-neutral-800"
-          >
-            Open Magic Layers
-          </button>
-        </div>
-      </div>
-    )
-  }
-
   return (
-    <div className="flex flex-col h-screen bg-neutral-100 overflow-hidden">
-      {/* Top toolbar */}
-      <header className="flex items-center gap-2 px-4 py-2 bg-white border-b border-neutral-200 z-10 shrink-0">
-        {/* Logo */}
-        <button
-          onClick={() => navigate('/')}
-          className="flex items-center gap-1.5 mr-3 group"
-        >
-          <div className="w-6 h-6 rounded-md bg-black flex items-center justify-center">
+    <div
+      className={`flex flex-col h-screen overflow-hidden ${
+        darkMode ? 'bg-zinc-950 text-zinc-100' : 'bg-neutral-100 text-black'
+      }`}
+      onClick={() => setContextMenu(null)}
+    >
+      {/* Top Contextual Toolbar */}
+      <header
+        className={`flex items-center gap-1.5 px-3 py-2 border-b z-20 shrink-0 overflow-x-auto ${
+          darkMode ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-neutral-200'
+        }`}
+      >
+        <button onClick={() => navigate('/')} className="flex items-center gap-1.5 mr-2 shrink-0">
+          <div className="w-6 h-6 rounded-md bg-violet-600 flex items-center justify-center">
             <Layers className="w-3.5 h-3.5 text-white" />
           </div>
-          <span className="hidden sm:block font-semibold text-sm text-black">
-            Magic Layer
-          </span>
+          <span className="hidden sm:block font-semibold text-sm">Magic Layer</span>
         </button>
 
-        <div className="h-5 w-px bg-zinc-200" />
-
-        {/* History */}
+        <div className="h-5 w-px bg-zinc-200/30" />
         <ToolbarButton icon={Undo2} label="Undo" onClick={undo} disabled={!canUndo} />
         <ToolbarButton icon={Redo2} label="Redo" onClick={redo} disabled={!canRedo} />
+        <div className="h-5 w-px bg-zinc-200/30" />
 
-        <div className="h-5 w-px bg-zinc-200" />
+        {/* Contextual Controls per Layer Type */}
+        {selectedLayer?.type === 'text' && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              value={selectedLayer.fontFamily ?? 'Inter, sans-serif'}
+              onChange={(e) => {
+                loadGoogleFont(e.target.value)
+                updateLayer(selectedLayer.id, { fontFamily: e.target.value }, true)
+              }}
+              className="text-xs px-2 py-1 rounded border border-neutral-300 bg-transparent outline-none"
+            >
+              {GOOGLE_FONTS.map((f) => (
+                <option key={f.name} value={f.family} className="text-black">
+                  {f.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              value={Math.round(selectedLayer.fontSize ?? 16)}
+              onChange={(e) => updateLayer(selectedLayer.id, { fontSize: Math.max(6, Number(e.target.value)) })}
+              className="w-12 text-xs px-1.5 py-1 rounded border border-neutral-300 bg-transparent outline-none"
+            />
+            <ToolbarButton
+              icon={Bold}
+              label=""
+              active={selectedLayer.fontWeight === 'bold'}
+              onClick={() =>
+                updateLayer(selectedLayer.id, {
+                  fontWeight: selectedLayer.fontWeight === 'bold' ? '400' : 'bold',
+                })
+              }
+            />
+            <input
+              type="color"
+              value={selectedLayer.fill ?? '#000000'}
+              onChange={(e) => updateLayer(selectedLayer.id, { fill: e.target.value })}
+              className="w-6 h-6 rounded border cursor-pointer"
+            />
+            <div className="h-5 w-px bg-zinc-200/30" />
+          </div>
+        )}
 
-        {/* Selection actions */}
-        {selectedLayerId && (
+        {(selectedLayer?.type === 'image' || selectedLayer?.type === 'background') && (
+          <div className="flex items-center gap-1 shrink-0">
+            <ToolbarButton
+              icon={FlipHorizontal}
+              label="Flip H"
+              active={Boolean(selectedLayer.flipX)}
+              onClick={() => updateLayer(selectedLayer.id, { flipX: !selectedLayer.flipX }, true)}
+            />
+            <ToolbarButton
+              icon={FlipVertical}
+              label="Flip V"
+              active={Boolean(selectedLayer.flipY)}
+              onClick={() => updateLayer(selectedLayer.id, { flipY: !selectedLayer.flipY }, true)}
+            />
+            <div className="h-5 w-px bg-zinc-200/30" />
+          </div>
+        )}
+
+        {selectedLayer && (
           <>
-            <ToolbarButton
-              icon={Copy}
-              label="Duplicate"
-              onClick={() => duplicateLayer(selectedLayerId)}
-            />
-            <ToolbarButton
-              icon={Trash2}
-              label="Delete"
-              onClick={() => removeLayer(selectedLayerId)}
-              danger
-            />
-            <div className="h-5 w-px bg-zinc-200" />
+            <ToolbarButton icon={Copy} label="Duplicate" onClick={() => duplicateLayer(selectedLayer.id)} />
+            <ToolbarButton icon={Trash2} label="Delete" onClick={removeSelectedLayers} danger />
+            <div className="h-5 w-px bg-zinc-200/30" />
           </>
         )}
 
-        {/* Magic Select (SAM) */}
-        <ToolbarButton
-          icon={Wand2}
-          label="Magic Select"
-          active={magicSelectMode}
-          onClick={() => setMagicSelectMode((v) => !v)}
-          disabled={isProcessing}
-        />
+        <ToolbarButton icon={Grid} label="" active={showGrid} onClick={() => setShowGrid(!showGrid)} />
+        <ToolbarButton icon={Ruler} label="" active={showRulers} onClick={() => setShowRulers(!showRulers)} />
+        <ToolbarButton icon={Magnet} label="" active={snapToGuides} onClick={() => setSnapToGuides(!snapToGuides)} />
 
-        {/* OCR */}
-        <ToolbarButton
-          icon={ScanText}
-          label="Extract Text"
-          onClick={handleOCR}
-          disabled={isProcessing}
-        />
-
-        {/* Spacer */}
         <div className="flex-1" />
 
-        {/* Zoom controls */}
+        <ToolbarButton icon={Save} label="Save" onClick={handleSaveJson} />
+        <ToolbarButton icon={FolderOpen} label="Load" onClick={() => jsonInputRef.current?.click()} />
+        <input
+          ref={jsonInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={handleLoadJson}
+          className="sr-only"
+        />
+
         <div className="hidden md:flex items-center gap-1">
           <ToolbarButton
             icon={ZoomOut}
             label=""
             onClick={() => setZoomMultiplier((z) => Math.max(0.25, +(z - 0.25).toFixed(2)))}
           />
-          <span className="text-xs text-neutral-600 w-10 text-center font-medium">
-            {Math.round(zoomMultiplier * 100)}%
-          </span>
+          <span className="text-xs w-10 text-center font-medium">{Math.round(zoomMultiplier * 100)}%</span>
           <ToolbarButton
             icon={ZoomIn}
             label=""
-            onClick={() => setZoomMultiplier((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
+            onClick={() => setZoomMultiplier((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
           />
-          <ToolbarButton
-            icon={Maximize2}
-            label="Fit"
-            onClick={() => setZoomMultiplier(1)}
-          />
+          <ToolbarButton icon={Maximize2} label="Fit" onClick={() => setZoomMultiplier(1)} />
         </div>
 
-        <div className="h-5 w-px bg-neutral-200 hidden md:block" />
-
-        {/* Canvas info */}
-        <span className="text-xs text-neutral-400 hidden sm:block">
-          {canvasWidth} × {canvasHeight}px
-        </span>
-
-        <div className="h-5 w-px bg-zinc-200" />
+        <ToolbarButton
+          icon={darkMode ? Sun : Moon}
+          label=""
+          onClick={() => setDarkMode(!darkMode)}
+        />
 
         {/* Export */}
-        <div className="relative">
+        <div className="relative ml-1">
           <button
-            onClick={() => setShowExportMenu(!showExportMenu)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-white bg-black hover:bg-neutral-800"
+            onClick={(e) => {
+              e.stopPropagation()
+              setShowExportMenu(!showExportMenu)
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-white bg-violet-600 hover:bg-violet-700"
           >
             <Download className="w-3.5 h-3.5" />
             Export
           </button>
           {showExportMenu && (
-            <div className="absolute right-0 top-full mt-1 bg-white border border-neutral-200 rounded-lg shadow-lg z-50 overflow-hidden min-w-44">
-              {(['png', 'jpg', 'psd', 'zip'] as ExportFormat[]).map((fmt) => (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute right-0 top-full mt-1.5 border rounded-xl shadow-xl z-50 overflow-hidden min-w-52 p-2 space-y-1 ${
+                darkMode ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-neutral-200 text-black'
+              }`}
+            >
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] text-zinc-400">
+                <span>Scale</span>
+                <div className="flex gap-1">
+                  {([1, 2, 4] as const).map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setExportScale(s)}
+                      className={`px-1.5 py-0.5 rounded font-semibold ${
+                        exportScale === s ? 'bg-violet-600 text-white' : 'bg-zinc-200/30'
+                      }`}
+                    >
+                      {s}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="h-px bg-zinc-200/20 my-1" />
+              {(
+                [
+                  ['png', 'PNG Image'],
+                  ['png-transparent', 'Transparent PNG'],
+                  ['jpg', 'JPG Image'],
+                  ['webp', 'WebP Image'],
+                  ['svg', 'SVG Vector'],
+                  ['pdf', 'PDF Document'],
+                  ['psd', 'Photoshop (.psd)'],
+                  ['zip', 'All Layers (.zip)'],
+                ] as [ExportFormat, string][]
+              ).map(([fmt, label]) => (
                 <button
                   key={fmt}
                   onClick={() => handleExport(fmt)}
-                  className="flex items-center gap-2 w-full px-4 py-2.5 text-sm text-neutral-700 hover:bg-neutral-100 hover:text-black transition-colors text-left"
+                  className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg text-xs hover:bg-violet-600 hover:text-white transition-colors text-left"
                 >
-                  {fmt === 'zip' ? <Archive className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                  {fmt === 'png' && 'Download PNG'}
-                  {fmt === 'jpg' && 'Download JPG'}
-                  {fmt === 'psd' && 'Download PSD (.psd)'}
-                  {fmt === 'zip' && 'Download All (ZIP)'}
+                  <Download className="w-3.5 h-3.5" />
+                  {label}
                 </button>
               ))}
             </div>
@@ -361,15 +610,24 @@ export default function EditorPage() {
 
       {/* Main editor layout */}
       <div className="flex flex-1 overflow-hidden">
-        {/* Left — Layers Panel */}
-        <aside className="w-56 shrink-0 overflow-y-auto">
-          <LayersPanel />
-        </aside>
+        <LeftSidebar
+          magicSelectMode={magicSelectMode}
+          onToggleMagicSelect={() => {
+            setEraserMode(false)
+            setMagicSelectMode((v) => !v)
+          }}
+          eraserMode={eraserMode}
+          onToggleEraser={() => {
+            setMagicSelectMode(false)
+            setEraserMode((v) => !v)
+          }}
+        />
 
-        {/* Center — Canvas */}
         <main
           ref={containerRef}
           className="flex-1 relative overflow-hidden"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={handleDropOnCanvas}
           onClick={() => setShowExportMenu(false)}
         >
           {isProcessing && (
@@ -378,8 +636,13 @@ export default function EditorPage() {
             </div>
           )}
           {magicSelectMode && !isProcessing && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-black text-white text-xs font-medium shadow-md pointer-events-none">
-              Click any object to separate (Esc to cancel)
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-violet-600 text-white text-xs font-medium shadow-md pointer-events-none">
+              SAM Cutout: Click any object to extract as new layer (Esc to cancel)
+            </div>
+          )}
+          {eraserMode && !isProcessing && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-pink-600 text-white text-xs font-medium shadow-md pointer-events-none">
+              Magic Eraser: Paint over unwanted area to remove (Esc to cancel)
             </div>
           )}
           <CanvasEditor
@@ -387,29 +650,102 @@ export default function EditorPage() {
             containerHeight={containerSize.height}
             stageRef={stageRef}
             zoomMultiplier={zoomMultiplier}
+            onZoomChange={setZoomMultiplier}
             magicSelectMode={magicSelectMode}
             onMagicPointClick={async (x, y) => {
               await extractAtPoint(x, y)
               setMagicSelectMode(false)
             }}
+            eraserMode={eraserMode}
+            onEraserStrokeComplete={async (pts) => {
+              await handleEraserStroke(pts)
+              setEraserMode(false)
+            }}
+            onContextMenu={(e, layerId) => {
+              setContextMenu({ x: e.clientX, y: e.clientY, layerId })
+            }}
           />
-
-          {/* Pass stage ref from child — workaround via context or callback ref */}
-          {/* Stage ref is handled internally in CanvasEditor, we re-export via window for quick access */}
         </main>
 
-        {/* Right — Properties Panel */}
-        <aside className="w-56 shrink-0 overflow-y-auto">
+        <aside className="w-60 shrink-0 overflow-y-auto hidden md:block">
           <PropertiesPanel />
         </aside>
       </div>
 
-      {/* Click outside to close export menu */}
-      {showExportMenu && (
+      {/* Right-click Context Menu */}
+      {contextMenu && contextMenu.layerId && (
         <div
-          className="fixed inset-0 z-40"
-          onClick={() => setShowExportMenu(false)}
-        />
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className={`fixed z-50 min-w-44 rounded-xl border shadow-xl p-1 text-xs ${
+            darkMode ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-neutral-200 text-black'
+          }`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              duplicateLayer(contextMenu.layerId!)
+              setContextMenu(null)
+            }}
+            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
+          >
+            <Copy className="w-3.5 h-3.5" /> Duplicate
+          </button>
+          <button
+            onClick={() => {
+              const idx = layers.findIndex((l) => l.id === contextMenu.layerId)
+              if (idx >= 0 && idx < layers.length - 1) reorderLayers(idx, idx + 1)
+              setContextMenu(null)
+            }}
+            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
+          >
+            <ArrowUp className="w-3.5 h-3.5" /> Bring Forward
+          </button>
+          <button
+            onClick={() => {
+              const idx = layers.findIndex((l) => l.id === contextMenu.layerId)
+              if (idx > 0) reorderLayers(idx, idx - 1)
+              setContextMenu(null)
+            }}
+            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
+          >
+            <ArrowDown className="w-3.5 h-3.5" /> Send Backward
+          </button>
+          <button
+            onClick={() => {
+              const l = layers.find((x) => x.id === contextMenu.layerId)
+              if (l) updateLayer(l.id, { locked: !l.locked })
+              setContextMenu(null)
+            }}
+            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
+          >
+            <Lock className="w-3.5 h-3.5" /> Toggle Lock
+          </button>
+          <div className="h-px bg-zinc-200/20 my-1" />
+          <button
+            onClick={() => {
+              removeSelectedLayers()
+              setContextMenu(null)
+            }}
+            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg text-red-500 hover:bg-red-600 hover:text-white"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete
+          </button>
+        </div>
+      )}
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-xs font-medium shadow-lg ${
+            toast.type === 'error'
+              ? 'bg-red-600 text-white'
+              : toast.type === 'success'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-black text-white'
+          }`}
+        >
+          {toast.text}
+        </div>
       )}
     </div>
   )

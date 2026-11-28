@@ -1,46 +1,41 @@
 # Magic Layer
 
-**Turn Any Image Into Editable Layers.**
+**Turn Any Image Into Editable Layers — A Canva-style AI Design Studio in Your Browser.**
 
 ## About
 
-**Magic Layer** is a browser-based, AI-powered image editing platform that turns flat images into independently editable layers. Inspired by tools like Canva Magic Layers, Remove.bg, and Photoshop, it separates foreground subjects, secondary graphic elements, and text while reconstructing the background behind them.
+**Magic Layer** is an open-source, layer-based design editor powered by on-device AI and free-tier AI providers. Upload any image or start from a template to separate subjects, extract editable text, apply filters and masks, generate AI images & copywriting, and export to PNG, Transparent PNG, JPG, WebP, SVG, PDF, PSD, or ZIP.
 
-Everything runs **100% locally in your browser** using WebAssembly/WebGPU and HTML5 Canvas — no backend server, no database, no API keys, and no account required.
+## Feature Checklist
 
-## Features
+### Core Layer Engine
+- [x] Layer types: `image`, `text`, `shape` (rect, circle, triangle, star, line), `svg`, `group`, `background`
+- [x] Layers panel: drag-to-reorder, inline rename, show/hide, lock/unlock, duplicate, delete, group/ungroup
+- [x] Opacity slider & 12 blend modes (`multiply`, `screen`, `overlay`, etc.)
+- [x] Konva canvas: move, resize, rotate, smart snap guides, grid overlay, pixel rulers, `Ctrl+Wheel` zoom, `Space+Drag` pan, marquee multi-select
+- [x] 60-step Undo/Redo + shortcuts (`Ctrl+Z/Y/C/V/D/G`, `Delete`, `Arrow` / `Shift+Arrow` nudge)
+- [x] Rich Text: Google Fonts picker, size, weight, letter spacing, line height, color, gradient, drop shadow, outline, curved text
+- [x] Image Tools: flip H/V, clipping masks (circle, rounded, triangle, star), filters (brightness, contrast, blur, grayscale, sepia)
+- [x] IndexedDB auto-save + portable JSON project save/load
+- [x] Multi-format Export: PNG, Transparent PNG, JPG, WebP, SVG, PDF, PSD (`ag-psd`), ZIP at `1x / 2x / 4x`
 
-- **AI Background Remover (`/background-remover`)**
-  - On-device background removal powered by `@imgly/background-removal` (`isnet_quint8`)
-  - Interactive before/after comparison slider and zoom controls
-  - Lossless transparent PNG download
-- **Magic Layers (`/magic-layers`)**
-  - Extracts salient foreground subjects into separate transparent layers via connected-component grouping
-  - Detects residual sharp-edged graphic elements (logos, badges, shapes)
-  - Extracts text into editable text layers via `tesseract.js` OCR (with ink color and weight estimation)
-  - Reconstructs missing background areas behind separated objects and text using multi-scale diffusion inpainting
-- **Layer Editor (`/editor`)**
-  - Interactive Konva.js canvas with move, resize, and rotate handles
-  - Layers panel (reorder, show/hide, lock/unlock, duplicate, delete, add text)
-  - Properties panel (X/Y, width/height, rotation, opacity, font size, weight, color, alignment, letter spacing)
-  - Undo/Redo history and keyboard shortcuts (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Y`, `Ctrl/Cmd+D`, `Delete`)
-- **Export Options**
-  - **PNG** & **JPG** full composition export
-  - **PSD (`.psd`)** multi-layered Photoshop export via `ag-psd`
-  - **ZIP** archive containing all individual image layers
-
-## Tech Stack
-
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, React Router
-- **Canvas & State:** Konva (`konva`, `react-konva`), Zustand
-- **On-Device AI & Processing:** `@imgly/background-removal`, `tesseract.js`
-- **Export:** `ag-psd`, `jszip`
-- **Icons:** `lucide-react`
+### AI Features (Non-Destructive — Always Creates New Layers)
+- [x] **Background Remover**: `@imgly/background-removal` (100% in-browser, free)
+- [x] **Object Select / Cut-out**: SlimSAM (`Xenova/slimsam-77-uniform` via `@huggingface/transformers`)
+- [x] **Magic Eraser Brush**: Interactive brush + diffusion inpainting
+- [x] **Upscale 2x / 4x**: Hugging Face Swin2SR (with key) + Web Worker sharpened upscaler fallback
+- [x] **Text-to-Image**: Pollinations.ai (free, keyless) + Hugging Face FLUX fallback
+- [x] **AI Copywriting**: Groq / Gemini / OpenRouter / Pollinations Text fallback chain
+- [x] **OCR Text Extraction**: `tesseract.js`
+- [x] **Color Palette Extraction**: Web Worker color quantizer
+- [x] **Stock Photos & SVG Icons**: Pexels / Unsplash / Picsum + Iconify open-source SVG icons
+- [x] **AI Auto-Layout**: LLM generates editable JSON layer compositions
 
 ## Getting Started
 
 ```bash
 npm install
+cp .env.example .env   # optional — works out-of-the-box without keys!
 npm run dev
 ```
 
@@ -49,3 +44,16 @@ Build for production:
 ```bash
 npm run build
 ```
+
+## Free APIs & How to Get Keys (All Optional)
+
+Magic Layer works **with zero API keys** using Pollinations.ai, Iconify, Picsum, and local WebAssembly/WebGPU models. Add any of these free-tier keys to `.env` for extra providers and higher limits:
+
+| Variable | Provider | Where to Get Free Key |
+|---|---|---|
+| `VITE_HF_TOKEN` | Hugging Face Inference (FLUX, Swin2SR) | https://huggingface.co/settings/tokens |
+| `VITE_GROQ_API_KEY` | Groq (`llama-3.3-70b-versatile`) | https://console.groq.com/keys |
+| `VITE_GEMINI_API_KEY` | Google Gemini (`gemini-2.0-flash`) | https://aistudio.google.com/app/apikey |
+| `VITE_OPENROUTER_API_KEY` | OpenRouter free models | https://openrouter.ai/keys |
+| `VITE_PEXELS_API_KEY` | Pexels Stock Photos | https://www.pexels.com/api/ |
+| `VITE_UNSPLASH_ACCESS_KEY` | Unsplash Stock Photos | https://unsplash.com/developers |

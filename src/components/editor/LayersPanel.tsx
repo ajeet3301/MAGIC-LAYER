@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import {
   Eye,
   EyeOff,
@@ -10,17 +10,30 @@ import {
   Image,
   Type,
   Square,
-  ChevronUp,
-  ChevronDown,
+  Shapes,
+  Folder,
+  Layers as LayersIcon,
+  Pencil,
+  Group,
+  Ungroup,
 } from 'lucide-react'
 import { useEditorStore } from '../../store/editorStore'
 import type { LayerItem } from '../../types'
 
 function LayerTypeIcon({ type }: { type: LayerItem['type'] }) {
   switch (type) {
-    case 'text': return <Type className="w-3 h-3 text-neutral-700" />
-    case 'shape': return <Square className="w-3 h-3 text-neutral-700" />
-    default: return <Image className="w-3 h-3 text-neutral-700" />
+    case 'text':
+      return <Type className="w-3 h-3 text-violet-600" />
+    case 'shape':
+      return <Square className="w-3 h-3 text-blue-600" />
+    case 'svg':
+      return <Shapes className="w-3 h-3 text-emerald-600" />
+    case 'group':
+      return <Folder className="w-3 h-3 text-amber-600" />
+    case 'background':
+      return <LayersIcon className="w-3 h-3 text-neutral-500" />
+    default:
+      return <Image className="w-3 h-3 text-neutral-700" />
   }
 }
 
@@ -28,17 +41,30 @@ interface LayerRowProps {
   layer: LayerItem
   index: number
   isSelected: boolean
-  totalLayers: number
+  onDragStartRow: (index: number) => void
+  onDropRow: (targetIndex: number) => void
 }
 
-function LayerRow({ layer, index, isSelected, totalLayers }: LayerRowProps) {
+function LayerRow({
+  layer,
+  index,
+  isSelected,
+  onDragStartRow,
+  onDropRow,
+}: LayerRowProps) {
   const {
     updateLayer,
+    renameLayer,
     removeLayer,
     duplicateLayer,
-    reorderLayers,
     setSelectedLayerId,
+    toggleSelectLayer,
+    darkMode,
   } = useEditorStore()
+
+  const [isRenaming, setIsRenaming] = useState(false)
+  const [draftName, setDraftName] = useState(layer.name)
+  const [isDragOver, setIsDragOver] = useState(false)
 
   const handleVisibility = useCallback(
     (e: React.MouseEvent) => {
@@ -72,80 +98,157 @@ function LayerRow({ layer, index, isSelected, totalLayers }: LayerRowProps) {
     [layer.id, duplicateLayer]
   )
 
-  const moveUp = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (index < totalLayers - 1) reorderLayers(index, index + 1)
-  }
-
-  const moveDown = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (index > 0) reorderLayers(index, index - 1)
+  const commitRename = () => {
+    renameLayer(layer.id, draftName)
+    setIsRenaming(false)
   }
 
   return (
     <div
+      draggable={!isRenaming}
+      onDragStart={() => onDragStartRow(index)}
+      onDragOver={(e) => {
+        e.preventDefault()
+        setIsDragOver(true)
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault()
+        setIsDragOver(false)
+        onDropRow(index)
+      }}
       className={`
-        group flex items-center gap-2 px-3 py-2 cursor-pointer select-none
-        border-b border-neutral-100 transition-colors
-        ${isSelected ? 'bg-neutral-100 border-l-2 border-l-black' : 'hover:bg-neutral-50'}
+        group flex items-center gap-2 px-2.5 py-2 cursor-pointer select-none
+        border-b transition-colors
+        ${darkMode ? 'border-zinc-800' : 'border-neutral-100'}
+        ${isDragOver ? 'border-t-2 border-t-violet-500' : ''}
+        ${
+          isSelected
+            ? darkMode
+              ? 'bg-zinc-800 border-l-2 border-l-violet-500'
+              : 'bg-violet-50/70 border-l-2 border-l-violet-600'
+            : darkMode
+            ? 'hover:bg-zinc-800/50'
+            : 'hover:bg-neutral-50'
+        }
+        ${layer.groupId ? 'pl-5' : ''}
       `}
-      onClick={() => setSelectedLayerId(isSelected ? null : layer.id)}
+      onClick={(e) => {
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          toggleSelectLayer(layer.id)
+        } else {
+          setSelectedLayerId(layer.id)
+        }
+      }}
     >
-      {/* Drag handle */}
-      <GripVertical className="w-3.5 h-3.5 text-neutral-300 shrink-0 cursor-grab" />
+      <GripVertical className="w-3.5 h-3.5 text-neutral-400 shrink-0 cursor-grab" />
 
       {/* Thumbnail */}
-      <div className="w-8 h-8 rounded border border-neutral-200 overflow-hidden shrink-0 bg-neutral-100 flex items-center justify-center">
-        {layer.type === 'image' && layer.imageData ? (
+      <div
+        className={`w-8 h-8 rounded border overflow-hidden shrink-0 flex items-center justify-center ${
+          darkMode ? 'border-zinc-700 bg-zinc-900' : 'border-neutral-200 bg-neutral-100'
+        }`}
+      >
+        {(layer.type === 'image' || layer.type === 'background') && layer.imageData ? (
           <img src={layer.imageData} alt="" className="w-full h-full object-cover" />
+        ) : layer.type === 'background' ? (
+          <div className="w-full h-full" style={{ background: layer.backgroundColor ?? '#fff' }} />
         ) : layer.type === 'text' ? (
-          <Type className="w-4 h-4 text-neutral-500" />
+          <Type className="w-4 h-4 text-violet-500" />
+        ) : layer.type === 'group' ? (
+          <Folder className="w-4 h-4 text-amber-500" />
+        ) : layer.type === 'svg' ? (
+          <Shapes className="w-4 h-4 text-emerald-500" />
         ) : (
-          <Square className="w-4 h-4 text-neutral-500" />
+          <Square className="w-4 h-4 text-blue-500" />
         )}
       </div>
 
-      {/* Name + type */}
+      {/* Name + rename */}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5">
-          <LayerTypeIcon type={layer.type} />
-          <span className={`text-xs font-medium truncate ${isSelected ? 'text-black' : 'text-neutral-700'}`}>
-            {layer.name}
-          </span>
-        </div>
-        {layer.type === 'text' && (
-          <p className="text-xs text-neutral-400 truncate">{layer.text?.slice(0, 20)}</p>
+        {isRenaming ? (
+          <input
+            autoFocus
+            value={draftName}
+            onChange={(e) => setDraftName(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitRename()
+              if (e.key === 'Escape') {
+                setDraftName(layer.name)
+                setIsRenaming(false)
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full text-xs px-1 py-0.5 rounded border border-violet-500 bg-white text-black outline-none"
+          />
+        ) : (
+          <div
+            className="flex items-center gap-1.5"
+            onDoubleClick={(e) => {
+              e.stopPropagation()
+              setDraftName(layer.name)
+              setIsRenaming(true)
+            }}
+          >
+            <LayerTypeIcon type={layer.type} />
+            <span
+              className={`text-xs font-medium truncate ${
+                isSelected
+                  ? darkMode
+                    ? 'text-white'
+                    : 'text-black'
+                  : darkMode
+                  ? 'text-zinc-300'
+                  : 'text-neutral-700'
+              }`}
+            >
+              {layer.name}
+            </span>
+          </div>
+        )}
+        {layer.type === 'text' && !isRenaming && (
+          <p className="text-[11px] text-neutral-400 truncate">{layer.text?.slice(0, 22)}</p>
         )}
       </div>
 
-      {/* Controls */}
+      {/* Quick actions */}
       <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-        <button onClick={moveUp} className="p-1 rounded hover:bg-neutral-200" title="Move up">
-          <ChevronUp className="w-3 h-3 text-neutral-600" />
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            setDraftName(layer.name)
+            setIsRenaming(true)
+          }}
+          className="p-1 rounded hover:bg-neutral-200/70"
+          title="Rename"
+        >
+          <Pencil className="w-3 h-3 text-neutral-500" />
         </button>
-        <button onClick={moveDown} className="p-1 rounded hover:bg-neutral-200" title="Move down">
-          <ChevronDown className="w-3 h-3 text-neutral-600" />
+        <button onClick={handleDuplicate} className="p-1 rounded hover:bg-neutral-200/70" title="Duplicate">
+          <Copy className="w-3 h-3 text-neutral-500" />
         </button>
-        <button onClick={handleDuplicate} className="p-1 rounded hover:bg-neutral-200" title="Duplicate">
-          <Copy className="w-3 h-3 text-neutral-600" />
-        </button>
-        <button onClick={handleDelete} className="p-1 rounded hover:bg-neutral-200" title="Delete">
-          <Trash2 className="w-3 h-3 text-neutral-600" />
+        <button onClick={handleDelete} className="p-1 rounded hover:bg-neutral-200/70" title="Delete">
+          <Trash2 className="w-3 h-3 text-neutral-500" />
         </button>
       </div>
 
       {/* Visibility + Lock */}
-      <div className="flex items-center gap-0.5 ml-1">
+      <div className="flex items-center gap-0.5">
         <button
           onClick={handleVisibility}
-          className={`p-1 rounded transition-colors ${layer.visible ? 'text-neutral-500 hover:text-black' : 'text-neutral-300 hover:text-neutral-500'}`}
+          className={`p-1 rounded transition-colors ${
+            layer.visible ? 'text-neutral-500 hover:text-black' : 'text-neutral-300 hover:text-neutral-500'
+          }`}
           title={layer.visible ? 'Hide layer' : 'Show layer'}
         >
           {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
         </button>
         <button
           onClick={handleLock}
-          className={`p-1 rounded transition-colors ${layer.locked ? 'text-black' : 'text-neutral-300 hover:text-neutral-500'}`}
+          className={`p-1 rounded transition-colors ${
+            layer.locked ? 'text-violet-600' : 'text-neutral-300 hover:text-neutral-500'
+          }`}
           title={layer.locked ? 'Unlock layer' : 'Lock layer'}
         >
           {layer.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -156,7 +259,25 @@ function LayerRow({ layer, index, isSelected, totalLayers }: LayerRowProps) {
 }
 
 export default function LayersPanel() {
-  const { layers, selectedLayerId, addLayer, setSelectedLayerId, canvasWidth, canvasHeight } = useEditorStore()
+  const {
+    layers,
+    selectedLayerIds,
+    selectedLayerId,
+    addLayer,
+    setSelectedLayerId,
+    reorderLayers,
+    groupSelectedLayers,
+    ungroupLayer,
+    canvasWidth,
+    canvasHeight,
+    darkMode,
+  } = useEditorStore()
+
+  const [dragIndex, setDragIndex] = useState<number | null>(null)
+
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId)
+  const canGroup = selectedLayerIds.length >= 2
+  const canUngroup = selectedLayer?.type === 'group'
 
   const handleAddText = () => {
     const id = `text-${Date.now()}`
@@ -167,10 +288,10 @@ export default function LayersPanel() {
       visible: true,
       locked: false,
       opacity: 1,
-      x: Math.max(0, canvasWidth / 2 - 100),
+      x: Math.max(0, canvasWidth / 2 - 110),
       y: Math.max(0, canvasHeight / 2 - 20),
-      width: 200,
-      height: 40,
+      width: 220,
+      height: 44,
       rotation: 0,
       text: 'Double-click to edit',
       fontSize: 28,
@@ -179,6 +300,7 @@ export default function LayersPanel() {
       fill: '#000000',
       textAlign: 'left',
       letterSpacing: 0,
+      lineHeight: 1.2,
     })
     setSelectedLayerId(id)
   }
@@ -190,7 +312,7 @@ export default function LayersPanel() {
       name: 'Shape',
       type: 'shape',
       shapeType: 'rect',
-      shapeFill: '#000000',
+      shapeFill: '#7c3aed',
       visible: true,
       locked: false,
       opacity: 1,
@@ -235,31 +357,48 @@ export default function LayersPanel() {
     e.target.value = ''
   }
 
-  // Layers displayed in reverse order (top layer first visually)
   const reversedLayers = [...layers].reverse()
 
   return (
-    <div className="flex flex-col h-full bg-white border-r border-neutral-200">
+    <div
+      className={`flex flex-col h-full border-r ${
+        darkMode ? 'bg-zinc-900 border-zinc-800 text-zinc-100' : 'bg-white border-neutral-200 text-black'
+      }`}
+    >
       {/* Panel header */}
-      <div className="flex items-center justify-between px-3 py-3 border-b border-neutral-100">
-        <h2 className="text-xs font-bold text-neutral-800 uppercase tracking-wider">
-          Layers ({layers.length})
-        </h2>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleAddText}
-            className="text-xs text-black font-medium hover:underline"
-          >
-            + Text
+      <div
+        className={`flex items-center justify-between px-3 py-2.5 border-b ${
+          darkMode ? 'border-zinc-800' : 'border-neutral-100'
+        }`}
+      >
+        <h2 className="text-xs font-bold uppercase tracking-wider">Layers ({layers.length})</h2>
+        <div className="flex items-center gap-1.5">
+          {canGroup && (
+            <button
+              onClick={groupSelectedLayers}
+              title="Group selected (Ctrl+G)"
+              className="p-1 rounded bg-violet-600 text-white hover:bg-violet-700"
+            >
+              <Group className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {canUngroup && selectedLayer && (
+            <button
+              onClick={() => ungroupLayer(selectedLayer.id)}
+              title="Ungroup (Ctrl+Shift+G)"
+              className="p-1 rounded bg-amber-500 text-white hover:bg-amber-600"
+            >
+              <Ungroup className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button onClick={handleAddText} className="text-xs font-medium hover:underline">
+            +Text
           </button>
-          <button
-            onClick={handleAddShape}
-            className="text-xs text-black font-medium hover:underline"
-          >
-            + Shape
+          <button onClick={handleAddShape} className="text-xs font-medium hover:underline">
+            +Shape
           </button>
-          <label className="text-xs text-black font-medium hover:underline cursor-pointer">
-            + Img
+          <label className="text-xs font-medium hover:underline cursor-pointer">
+            +Img
             <input
               type="file"
               accept="image/jpeg,image/jpg,image/png,image/webp"
@@ -278,7 +417,7 @@ export default function LayersPanel() {
               <Image className="w-5 h-5 text-zinc-400" />
             </div>
             <p className="text-xs text-zinc-400">No layers yet.</p>
-            <p className="text-xs text-zinc-400">Upload an image to get started.</p>
+            <p className="text-xs text-zinc-400">Upload an image or pick a template.</p>
           </div>
         ) : (
           reversedLayers.map((layer, reversedIndex) => {
@@ -288,8 +427,14 @@ export default function LayersPanel() {
                 key={layer.id}
                 layer={layer}
                 index={originalIndex}
-                isSelected={layer.id === selectedLayerId}
-                totalLayers={layers.length}
+                isSelected={selectedLayerIds.includes(layer.id)}
+                onDragStartRow={(idx) => setDragIndex(idx)}
+                onDropRow={(targetIdx) => {
+                  if (dragIndex !== null && dragIndex !== targetIdx) {
+                    reorderLayers(dragIndex, targetIdx)
+                  }
+                  setDragIndex(null)
+                }}
               />
             )
           })
