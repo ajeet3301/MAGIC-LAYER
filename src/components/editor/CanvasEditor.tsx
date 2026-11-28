@@ -294,6 +294,10 @@ function TextElement({
       if (cancelled) return
       const node = shapeRef.current
       if (node) {
+        // Konva measured the text (width, line wraps, alignment) with the fallback
+        // font before the web font arrived. Re-measure, otherwise the glyphs change
+        // but the layout stays wrong.
+        node._setTextData?.()
         node.clearCache?.()
         node.getLayer()?.batchDraw()
       }
@@ -602,6 +606,7 @@ export default function CanvasEditor({
     setSelectedLayerIds,
     toggleSelectLayer,
     updateLayer,
+    moveGroupBy,
     canvasWidth,
     canvasHeight,
     showGrid,
@@ -1025,15 +1030,8 @@ export default function CanvasEditor({
                       onClick={onSelect}
                       onTap={onSelect}
                       onDragEnd={(e) => {
-                        const dx = e.target.x() - layer.x
-                        const dy = e.target.y() - layer.y
-                        updateLayer(layer.id, { x: e.target.x(), y: e.target.y() }, true)
-                        for (const cid of layer.childrenIds ?? []) {
-                          const child = layers.find((c) => c.id === cid)
-                          if (child) {
-                            updateLayer(cid, { x: child.x + dx, y: child.y + dy })
-                          }
-                        }
+                        // one atomic move = one undo step (group + all children)
+                        moveGroupBy(layer.id, e.target.x() - layer.x, e.target.y() - layer.y)
                       }}
                     />
                   )

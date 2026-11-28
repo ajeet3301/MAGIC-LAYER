@@ -71,6 +71,7 @@ interface EditorStore {
   toggleGroupCollapse: (groupId: string) => void
   mergeDownLayer: (id: string) => Promise<void>
   nudgeSelectedLayers: (dx: number, dy: number) => void
+  moveGroupBy: (groupId: string, dx: number, dy: number) => void
 
   // Two-way Selection
   selectedLayerId: string | null
@@ -432,6 +433,28 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     scheduleAutoSave(get())
   },
 
+  moveGroupBy: (groupId, dx, dy) => {
+    if (dx === 0 && dy === 0) return
+    const { layers } = get()
+    const group = layers.find((l) => l.id === groupId && l.type === 'group')
+    if (!group) return
+    const memberIds = new Set<string>([groupId])
+    for (const l of layers) {
+      if (l.parentId === groupId || l.groupId === groupId || group.childrenIds?.includes(l.id)) {
+        memberIds.add(l.id)
+      }
+    }
+    set({
+      layers: layers.map((l) =>
+        memberIds.has(l.id) && !(l.locked && l.id !== groupId)
+          ? updateLayerCmd([l], l.id, { x: l.x + dx, y: l.y + dy })[0]
+          : l
+      ),
+    })
+    get().pushHistory() // exactly one undo step for the whole move
+    scheduleAutoSave(get())
+  },
+
   selectedLayerId: null,
   selectedLayerIds: [],
   setSelectedLayerId: (id) =>
@@ -533,6 +556,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       canUndo: newIndex > 0,
       canRedo: true,
     })
+    scheduleAutoSave(get())
   },
   redo: () => {
     const { history, historyIndex } = get()
@@ -551,6 +575,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       canUndo: true,
       canRedo: newIndex < history.length - 1,
     })
+    scheduleAutoSave(get())
   },
 
   processing: defaultProcessing,

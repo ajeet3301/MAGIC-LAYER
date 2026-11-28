@@ -6,6 +6,28 @@ export interface GoogleFontOption {
   category: 'sans-serif' | 'serif' | 'display' | 'monospace' | 'handwriting'
 }
 
+/**
+ * Weights that actually exist on Google Fonts for each family we ship.
+ * IMPORTANT: the css2 API answers HTTP 400 if you ask for a weight/axis a
+ * family doesn't have (e.g. italics for Bebas Neue or weight 300 for Playfair),
+ * and then the browser silently falls back to a default font. So only request
+ * what exists. Fonts not listed here are requested plainly (always valid).
+ */
+const FONT_WEIGHTS: Record<string, number[]> = {
+  Inter: [400, 500, 600, 700],
+  Poppins: [400, 500, 600, 700],
+  Montserrat: [400, 500, 600, 700],
+  Roboto: [400, 500, 700],
+  'Space Grotesk': [400, 500, 600, 700],
+  'Playfair Display': [400, 500, 600, 700],
+  Merriweather: [400, 700],
+  Oswald: [400, 500, 600, 700],
+  'Bebas Neue': [400],
+  Lobster: [400],
+  Pacifico: [400],
+  'JetBrains Mono': [400, 500, 600, 700],
+}
+
 export const GOOGLE_FONTS: GoogleFontOption[] = [
   { name: 'Inter', family: 'Inter, sans-serif', category: 'sans-serif' },
   { name: 'Poppins', family: 'Poppins, sans-serif', category: 'sans-serif' },
@@ -27,12 +49,31 @@ export function extractFontName(fontFamily: string): string {
   return fontFamily.split(',')[0].replace(/['"]/g, '').trim()
 }
 
-export function getGoogleFontCssUrl(fontNames: string[]): string {
+function familyParam(name: string, plain = false): string {
+  const encoded = encodeURIComponent(name).replace(/%20/g, '+')
+  const weights = FONT_WEIGHTS[name]
+  if (plain || !weights || weights.length === 0 || (weights.length === 1 && weights[0] === 400)) {
+    return `family=${encoded}`
+  }
+  return `family=${encoded}:wght@${weights.join(';')}`
+}
+
+/** Build a Google Fonts css2 URL that only asks for weights the font really has. */
+export function getGoogleFontCssUrl(fontNames: string[], plain = false): string {
   const unique = Array.from(new Set(fontNames.map(extractFontName).filter(Boolean)))
-  const params = unique
-    .map((n) => `family=${encodeURIComponent(n)}:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,700`)
-    .join('&')
-  return `https://fonts.googleapis.com/css2?${params}&display=swap`
+  return `https://fonts.googleapis.com/css2?${unique.map((n) => familyParam(n, plain)).join('&')}&display=swap`
+}
+
+function injectFontLink(id: string, href: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const link = document.createElement('link')
+    link.id = id
+    link.rel = 'stylesheet'
+    link.href = href
+    link.addEventListener('load', () => resolve(true), { once: true })
+    link.addEventListener('error', () => resolve(false), { once: true })
+    document.head.appendChild(link)
+  })
 }
 
 export async function loadGoogleFont(
@@ -50,22 +91,21 @@ export async function loadGoogleFont(
 
   const promise = (async () => {
     const linkId = `gf-${cleanName.toLowerCase().replace(/\s+/g, '-')}`
-    let link = document.getElementById(linkId) as HTMLLinkElement | null
-
-    if (!link) {
-      link = document.createElement('link')
-      link.id = linkId
-      link.rel = 'stylesheet'
-      link.href = getGoogleFontCssUrl([cleanName])
-      const loaded = new Promise<void>((resolve) => {
-        link!.addEventListener('load', () => resolve(), { once: true })
-        link!.addEventListener('error', () => resolve(), { once: true })
-      })
-      document.head.appendChild(link)
-      await loaded
+    if (!document.getElementById(linkId)) {
+      let ok = await injectFontLink(linkId, getGoogleFontCssUrl([cleanName]))
+      if (!ok) {
+        // Retry with the plain (400-only) URL, which Google always accepts
+        document.getElementById(linkId)?.remove()
+        ok = await injectFontLink(linkId, getGoogleFontCssUrl([cleanName], true))
+        if (!ok) {
+          document.getElementById(linkId)?.remove()
+          pendingLoads.delete(key) // allow a later retry (e.g. back online)
+          return
+        }
+      }
     }
 
-    if (typeof document !== 'undefined' && 'fonts' in document) {
+    if ('fonts' in document) {
       try {
         await Promise.all([
           document.fonts.load(`${style} ${weight} 16px "${cleanName}"`),

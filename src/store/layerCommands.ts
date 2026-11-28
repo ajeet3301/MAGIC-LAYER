@@ -16,13 +16,15 @@ export function createLayerId(): string {
  * transform object, mask, and effects while staying synced with flat fields.
  */
 export function normalizeLayer(raw: LayerItem, zIndex = 0): LayerItem {
-  const x = raw.transform?.x ?? raw.x ?? 0
-  const y = raw.transform?.y ?? raw.y ?? 0
-  const w = raw.transform?.w ?? raw.width ?? 100
-  const h = raw.transform?.h ?? raw.height ?? 100
-  const rotation = raw.transform?.rotation ?? raw.rotation ?? 0
-  const flipX = raw.transform?.flipX ?? raw.flipX ?? false
-  const flipY = raw.transform?.flipY ?? raw.flipY ?? false
+  // Flat fields (x, y, width...) are what the UI/canvas write, so they win.
+  // `transform` is only a fallback for old projects that stored just transform.
+  const x = raw.x ?? raw.transform?.x ?? 0
+  const y = raw.y ?? raw.transform?.y ?? 0
+  const w = raw.width ?? raw.transform?.w ?? 100
+  const h = raw.height ?? raw.transform?.h ?? 100
+  const rotation = raw.rotation ?? raw.transform?.rotation ?? 0
+  const flipX = raw.flipX ?? raw.transform?.flipX ?? false
+  const flipY = raw.flipY ?? raw.transform?.flipY ?? false
   const parentId = raw.parentId !== undefined ? raw.parentId : raw.groupId ?? null
 
   return {
@@ -80,9 +82,15 @@ export function updateLayerCmd(
 ): LayerItem[] {
   return layers.map((l, idx) => {
     if (l.id !== id) return l
+    const t = updates.transform
     const merged: LayerItem = {
       ...l,
       ...updates,
+      x: updates.x ?? t?.x ?? l.x,
+      y: updates.y ?? t?.y ?? l.y,
+      width: updates.width ?? t?.w ?? l.width,
+      height: updates.height ?? t?.h ?? l.height,
+      rotation: updates.rotation ?? t?.rotation ?? l.rotation,
       transform: {
         x: updates.x ?? updates.transform?.x ?? l.x,
         y: updates.y ?? updates.transform?.y ?? l.y,
@@ -128,24 +136,59 @@ export function duplicateLayerCmd(
   const source = layers.find((l) => l.id === id)
   if (!source) return { layers, newId: null }
 
-  const newId = createLayerId()
-  const clone: LayerItem = normalizeLayer(
-    {
-      ...JSON.parse(JSON.stringify(source)),
-      id: newId,
-      name: `Copy of ${source.name}`,
-      locked: false,
-      transform: undefined,
-      x: source.x + 20,
-      y: source.y + 20,
-    },
-    layers.length
-  )
+  const OFFSET = 20
+  const cloneOf = (item: LayerItem, extra: Partial<LayerItem>): LayerItem =>
+    normalizeLayer(
+      {
+        ...JSON.parse(JSON.stringify(item)),
+        id: createLayerId(),
+        name: `Copy of ${item.name}`,
+        locked: false,
+        transform: undefined,
+        x: item.x + OFFSET,
+        y: item.y + OFFSET,
+        ...extra,
+      },
+      0
+    )
 
-  return {
-    layers: recomputeZIndices([...layers, clone]),
-    newId,
+  const next = [...layers]
+
+  if (source.type === 'group') {
+    // Clone the children too, so the copy never shares children with the original.
+    const childIds = new Set(
+      layers
+        .filter((c) => c.parentId === id || c.groupId === id || source.childrenIds?.includes(c.id))
+        .map((c) => c.id)
+    )
+    const groupClone = cloneOf(source, {})
+    const childClones = layers
+      .filter((c) => childIds.has(c.id))
+      .map((c) => cloneOf(c, { parentId: groupClone.id, groupId: groupClone.id }))
+    groupClone.childrenIds = childClones.map((c) => c.id)
+
+    // keep the same stacking as the original: children first, then the group layer
+    const lastIdx = Math.max(
+      layers.findIndex((l) => l.id === id),
+      ...[...childIds].map((cid) => layers.findIndex((l) => l.id === cid))
+    )
+    next.splice(lastIdx + 1, 0, ...childClones, groupClone)
+    return { layers: recomputeZIndices(next), newId: groupClone.id }
   }
+
+  // Normal layer: insert directly above the source and stay inside the same group
+  const clone = cloneOf(source, {})
+  const srcIdx = layers.findIndex((l) => l.id === id)
+  next.splice(srcIdx + 1, 0, clone)
+  const parentId = source.parentId ?? source.groupId
+  const patched = parentId
+    ? next.map((l) =>
+        l.id === parentId && l.type === 'group'
+          ? { ...l, childrenIds: [...(l.childrenIds ?? []), clone.id] }
+          : l
+      )
+    : next
+  return { layers: recomputeZIndices(patched), newId: clone.id }
 }
 
 export function reorderLayerCmd(
