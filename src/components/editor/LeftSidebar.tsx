@@ -32,6 +32,7 @@ import {
 } from '../../ai'
 import type { IconResult, StockPhotoResult } from '../../ai/providers/types'
 import { useOCR } from '../../hooks/useOCR'
+import { preloadProjectFonts } from '../../utils/fonts'
 import LayersPanel from './LayersPanel'
 
 type SidebarTab = 'templates' | 'elements' | 'text' | 'uploads' | 'ai' | 'layers'
@@ -92,12 +93,13 @@ export default function LeftSidebar({
     showToast('AI task cancelled', 'info')
   }
 
-  const applyTemplate = (tpl: DesignTemplate) => {
+  const applyTemplate = async (tpl: DesignTemplate) => {
     setCanvasSize(tpl.width, tpl.height)
     const built = tpl.layers.map((l, idx) => ({
       ...l,
       id: `tpl-${tpl.id}-${idx}-${Date.now()}`,
     }))
+    await preloadProjectFonts(built)
     setLayers(built)
     setSelectedLayerId(built[built.length - 1]?.id ?? null)
     showToast(`Applied "${tpl.name}" (${tpl.width}×${tpl.height})`, 'success')

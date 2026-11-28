@@ -2,6 +2,7 @@ import JSZip from 'jszip'
 import type Konva from 'konva'
 import type { ExportFormat, LayerItem } from '../types'
 import { exportLayersToPsd } from './exportPsd'
+import { getGoogleFontCssUrl, preloadProjectFonts } from './fonts'
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
@@ -28,8 +29,17 @@ function escapeXml(str: string): string {
 }
 
 function buildSvgMarkup(layers: LayerItem[], width: number, height: number): string {
+  const usedFonts = layers
+    .filter((l) => l.type === 'text' && l.fontFamily)
+    .map((l) => l.fontFamily!)
+  const fontImport =
+    usedFonts.length > 0
+      ? `<defs><style>@import url('${escapeXml(getGoogleFontCssUrl(usedFonts))}');</style></defs>`
+      : ''
+
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    fontImport,
   ]
 
   for (const layer of layers) {
@@ -177,6 +187,10 @@ export async function runExport(
   }
 
   if (!stage) throw new Error('Canvas not ready for export')
+
+  // Ensure all Google Fonts used in layers are fully loaded before rasterizing
+  await preloadProjectFonts(layers)
+  stage.batchDraw()
 
   // Normalize stage scale momentarily so pixelRatio produces exact canvasWidth * scaleFactor
   const currentScale = stage.scaleX() || 1

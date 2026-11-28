@@ -42,7 +42,7 @@ interface LayerRowProps {
   index: number
   isSelected: boolean
   onDragStartRow: (index: number) => void
-  onDropRow: (targetIndex: number) => void
+  onDropRow: (targetIndex: number, draggedIndex?: number) => void
 }
 
 function LayerRow({
@@ -106,16 +106,23 @@ function LayerRow({
   return (
     <div
       draggable={!isRenaming}
-      onDragStart={() => onDragStartRow(index)}
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/plain', String(index))
+        e.dataTransfer.effectAllowed = 'move'
+        onDragStartRow(index)
+      }}
       onDragOver={(e) => {
         e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
         setIsDragOver(true)
       }}
       onDragLeave={() => setIsDragOver(false)}
       onDrop={(e) => {
         e.preventDefault()
         setIsDragOver(false)
-        onDropRow(index)
+        const raw = e.dataTransfer.getData('text/plain')
+        const parsed = raw !== '' ? Number(raw) : undefined
+        onDropRow(index, Number.isFinite(parsed) ? parsed : undefined)
       }}
       className={`
         group flex items-center gap-2 px-2.5 py-2 cursor-pointer select-none
@@ -429,9 +436,10 @@ export default function LayersPanel() {
                 index={originalIndex}
                 isSelected={selectedLayerIds.includes(layer.id)}
                 onDragStartRow={(idx) => setDragIndex(idx)}
-                onDropRow={(targetIdx) => {
-                  if (dragIndex !== null && dragIndex !== targetIdx) {
-                    reorderLayers(dragIndex, targetIdx)
+                onDropRow={(targetIdx, draggedIdx) => {
+                  const fromIdx = draggedIdx ?? dragIndex
+                  if (fromIdx !== null && fromIdx !== targetIdx) {
+                    reorderLayers(fromIdx, targetIdx)
                   }
                   setDragIndex(null)
                 }}

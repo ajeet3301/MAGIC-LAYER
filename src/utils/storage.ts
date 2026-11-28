@@ -19,12 +19,48 @@ function openDB(): Promise<IDBDatabase> {
   })
 }
 
+/**
+ * Convert blob: URLs to base64 data URLs so saved/exported projects survive refresh.
+ */
+export async function ensurePortableImageUrl(url: string): Promise<string> {
+  if (!url.startsWith('blob:')) return url
+  const resp = await fetch(url)
+  const blob = await resp.blob()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onloadend = () => resolve(reader.result as string)
+    reader.onerror = reject
+    reader.readAsDataURL(blob)
+  })
+}
+
+export async function makeLayersPortable(layers: LayerItem[]): Promise<LayerItem[]> {
+  return Promise.all(
+    layers.map(async (layer) => {
+      if (layer.imageData && layer.imageData.startsWith('blob:')) {
+        try {
+          return { ...layer, imageData: await ensurePortableImageUrl(layer.imageData) }
+        } catch {
+          return layer
+        }
+      }
+      return layer
+    })
+  )
+}
+
 export async function saveProjectToIDB(project: EditorProject): Promise<void> {
   try {
+    const portableLayers = await makeLayersPortable(project.layers)
     const db = await openDB()
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite')
-      tx.objectStore(STORE_NAME).put({ ...project, id: AUTO_SAVE_KEY, updatedAt: Date.now() })
+      tx.objectStore(STORE_NAME).put({
+        ...project,
+        layers: portableLayers,
+        id: AUTO_SAVE_KEY,
+        updatedAt: Date.now(),
+      })
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
     })
@@ -66,39 +102,13 @@ export async function clearProjectFromIDB(): Promise<void> {
   }
 }
 
-/**
- * Convert blob: URLs to base64 data URLs so exported project JSON is portable.
- */
-async function ensurePortableImageUrl(url: string): Promise<string> {
-  if (!url.startsWith('blob:')) return url
-  const resp = await fetch(url)
-  const blob = await resp.blob()
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onloadend = () => resolve(reader.result as string)
-    reader.onerror = reject
-    reader.readAsDataURL(blob)
-  })
-}
-
 export async function exportProjectToJson(
   layers: LayerItem[],
   canvasWidth: number,
   canvasHeight: number,
   name = 'magic-layer-project'
 ): Promise<Blob> {
-  const portableLayers = await Promise.all(
-    layers.map(async (layer) => {
-      if (layer.imageData && layer.imageData.startsWith('blob:')) {
-        try {
-          return { ...layer, imageData: await ensurePortableImageUrl(layer.imageData) }
-        } catch {
-          return layer
-        }
-      }
-      return layer
-    })
-  )
+  const portableLayers = await makeLayersPortable(layers)
 
   const payload: EditorProject = {
     id: `proj-${Date.now()}`,

@@ -445,9 +445,11 @@ export default function EditorPage() {
           <div className="flex items-center gap-1.5 shrink-0">
             <select
               value={selectedLayer.fontFamily ?? 'Inter, sans-serif'}
-              onChange={(e) => {
-                loadGoogleFont(e.target.value)
-                updateLayer(selectedLayer.id, { fontFamily: e.target.value }, true)
+              onChange={async (e) => {
+                const font = e.target.value
+                updateLayer(selectedLayer.id, { fontFamily: font }, true)
+                await loadGoogleFont(font, selectedLayer.fontWeight === 'bold' ? '700' : '400')
+                stageRef.current?.batchDraw()
               }}
               className="text-xs px-2 py-1 rounded border border-neutral-300 bg-transparent outline-none"
             >

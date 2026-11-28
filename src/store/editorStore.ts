@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { LayerItem, EditorProject, ProcessingProgress } from '../types'
 import { saveProjectToIDB } from '../utils/storage'
+import { preloadProjectFonts } from '../utils/fonts'
 
 interface HistoryState {
   layers: LayerItem[]
@@ -130,33 +131,32 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   layers: [],
   setLayers: (layers) => {
-    get().pushHistory()
     set({ layers })
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   addLayer: (layer) => {
-    get().pushHistory()
     set((state) => ({ layers: [...state.layers, layer] }))
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   updateLayer: (id, updates, recordHistory = false) => {
-    if (recordHistory) get().pushHistory()
     set((state) => ({
       layers: state.layers.map((l) => (l.id === id ? { ...l, ...updates } : l)),
     }))
+    if (recordHistory) get().pushHistory()
     scheduleAutoSave(get())
   },
   renameLayer: (id, name) => {
     const trimmed = name.trim()
     if (!trimmed) return
-    get().pushHistory()
     set((state) => ({
       layers: state.layers.map((l) => (l.id === id ? { ...l, name: trimmed } : l)),
     }))
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   removeLayer: (id) => {
-    get().pushHistory()
     set((state) => {
       const target = state.layers.find((l) => l.id === id)
       const idsToRemove = new Set<string>([id])
@@ -171,12 +171,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         selectedLayerId: nextSelectedIds[0] ?? null,
       }
     })
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   removeSelectedLayers: () => {
     const { selectedLayerIds, layers } = get()
     if (selectedLayerIds.length === 0) return
-    get().pushHistory()
     const toRemove = new Set<string>()
     for (const id of selectedLayerIds) {
       const l = layers.find((item) => item.id === id)
@@ -192,10 +192,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedLayerIds: [],
       selectedLayerId: null,
     }))
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   duplicateLayer: (id) => {
-    get().pushHistory()
     const state = get()
     const layer = state.layers.find((l) => l.id === id)
     if (!layer) return
@@ -213,11 +213,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedLayerId: newId,
       selectedLayerIds: [newId],
     }))
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   reorderLayers: (fromIndex, toIndex) => {
     if (fromIndex === toIndex) return
-    get().pushHistory()
     set((state) => {
       const newLayers = [...state.layers]
       const [moved] = newLayers.splice(fromIndex, 1)
@@ -225,6 +225,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       newLayers.splice(toIndex, 0, moved)
       return { layers: newLayers }
     })
+    get().pushHistory()
     scheduleAutoSave(get())
   },
   groupSelectedLayers: () => {
@@ -236,7 +237,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       get().showToast('Select 2 or more unlocked layers to group', 'info')
       return
     }
-    get().pushHistory()
 
     let minX = Infinity,
       minY = Infinity,
@@ -269,7 +269,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const updatedLayers = layers.map((l) =>
       childIds.includes(l.id) ? { ...l, groupId } : l
     )
-    // Insert group right after the last child
     const lastIdx = Math.max(...childIds.map((cid) => updatedLayers.findIndex((l) => l.id === cid)))
     updatedLayers.splice(lastIdx + 1, 0, groupLayer)
 
@@ -278,6 +277,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedLayerId: groupId,
       selectedLayerIds: [groupId],
     })
+    get().pushHistory()
     scheduleAutoSave(get())
     get().showToast('Layers grouped', 'success')
   },
@@ -285,7 +285,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const { layers } = get()
     const group = layers.find((l) => l.id === groupId && l.type === 'group')
     if (!group) return
-    get().pushHistory()
 
     const childIds = group.childrenIds ?? []
     const nextLayers = layers
@@ -297,6 +296,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedLayerIds: childIds,
       selectedLayerId: childIds[0] ?? null,
     })
+    get().pushHistory()
     scheduleAutoSave(get())
     get().showToast('Group ungrouped', 'info')
   },
@@ -347,7 +347,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   pasteClipboard: () => {
     const { clipboard } = get()
     if (clipboard.length === 0) return
-    get().pushHistory()
     const newIds: string[] = []
     const cloned = clipboard.map((item) => {
       const id = `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -366,11 +365,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedLayerIds: newIds,
       selectedLayerId: newIds[0] ?? null,
     }))
+    get().pushHistory()
     scheduleAutoSave(get())
   },
 
-  history: [],
-  historyIndex: -1,
+  history: [{ layers: [], canvasWidth: 800, canvasHeight: 600 }],
+  historyIndex: 0,
   canUndo: false,
   canRedo: false,
 
@@ -391,8 +391,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (historyIndex <= 0) return
     const newIndex = historyIndex - 1
     const state = history[newIndex]
+    const restored: LayerItem[] = JSON.parse(JSON.stringify(state.layers))
+    preloadProjectFonts(restored)
     set({
-      layers: JSON.parse(JSON.stringify(state.layers)),
+      layers: restored,
       canvasWidth: state.canvasWidth,
       canvasHeight: state.canvasHeight,
       historyIndex: newIndex,
@@ -407,8 +409,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (historyIndex >= history.length - 1) return
     const newIndex = historyIndex + 1
     const state = history[newIndex]
+    const restored: LayerItem[] = JSON.parse(JSON.stringify(state.layers))
+    preloadProjectFonts(restored)
     set({
-      layers: JSON.parse(JSON.stringify(state.layers)),
+      layers: restored,
       canvasWidth: state.canvasWidth,
       canvasHeight: state.canvasHeight,
       historyIndex: newIndex,
@@ -435,6 +439,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setOriginalImageUrl: (url) => set({ originalImageUrl: url }),
 
   loadEditorProject: (project) => {
+    preloadProjectFonts(project.layers)
     set({
       project,
       canvasWidth: project.canvasWidth,

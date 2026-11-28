@@ -83,8 +83,8 @@ export default function PropertiesPanel() {
   const selectedLayer = layers.find((l) => l.id === selectedLayerId)
 
   const update = useCallback(
-    (updates: Parameters<typeof updateLayer>[1]) => {
-      if (selectedLayerId) updateLayer(selectedLayerId, updates)
+    (updates: Parameters<typeof updateLayer>[1], recordHistory = false) => {
+      if (selectedLayerId) updateLayer(selectedLayerId, updates, recordHistory)
     },
     [selectedLayerId, updateLayer]
   )
@@ -374,9 +374,10 @@ export default function PropertiesPanel() {
               <label className="text-xs text-zinc-400 font-medium block mb-1">Google Font</label>
               <select
                 value={selectedLayer.fontFamily ?? 'Inter, sans-serif'}
-                onChange={(e) => {
-                  loadGoogleFont(e.target.value)
-                  update({ fontFamily: e.target.value })
+                onChange={async (e) => {
+                  const font = e.target.value
+                  update({ fontFamily: font }, true)
+                  await loadGoogleFont(font, selectedLayer.fontWeight === 'bold' ? '700' : '400')
                 }}
                 className="w-full text-xs bg-zinc-50 text-zinc-800 border border-zinc-200 rounded-lg px-2 py-1.5 outline-none"
               >

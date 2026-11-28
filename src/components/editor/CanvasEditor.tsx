@@ -287,8 +287,21 @@ function TextElement({
   const { updateLayer } = useEditorStore()
 
   useEffect(() => {
-    if (layer.fontFamily) loadGoogleFont(layer.fontFamily)
-  }, [layer.fontFamily])
+    if (!layer.fontFamily) return
+    let cancelled = false
+    const weight = layer.fontWeight === 'bold' ? '700' : layer.fontWeight ?? '400'
+    loadGoogleFont(layer.fontFamily, weight, 'normal').then(() => {
+      if (cancelled) return
+      const node = shapeRef.current
+      if (node) {
+        node.clearCache?.()
+        node.getLayer()?.batchDraw()
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [layer.fontFamily, layer.fontWeight, layer.text])
 
   const grad = layer.textGradient
   const fillProps = grad?.enabled
@@ -315,6 +328,13 @@ function TextElement({
     ? { stroke: outline.color, strokeWidth: outline.width }
     : { stroke: undefined, strokeWidth: 0 }
 
+  const konvaFontStyle =
+    layer.fontWeight === 'bold' || layer.fontWeight === '700'
+      ? 'bold'
+      : layer.fontWeight === '600'
+      ? '600'
+      : 'normal'
+
   const curve = layer.textCurve ?? 0
   if (Math.abs(curve) > 2) {
     const w = Math.max(80, layer.width)
@@ -330,7 +350,7 @@ function TextElement({
         y={layer.y}
         fontSize={layer.fontSize ?? 16}
         fontFamily={layer.fontFamily ?? 'Inter, sans-serif'}
-        fontStyle={layer.fontWeight === 'bold' ? 'bold' : 'normal'}
+        fontStyle={konvaFontStyle}
         letterSpacing={layer.letterSpacing ?? 0}
         rotation={layer.rotation}
         opacity={isEditing ? 0 : layer.opacity}
@@ -364,7 +384,7 @@ function TextElement({
       width={layer.width}
       fontSize={layer.fontSize ?? 16}
       fontFamily={layer.fontFamily ?? 'Inter, sans-serif'}
-      fontStyle={layer.fontWeight === 'bold' ? 'bold' : 'normal'}
+      fontStyle={konvaFontStyle}
       align={layer.textAlign ?? 'left'}
       letterSpacing={layer.letterSpacing ?? 0}
       lineHeight={layer.lineHeight ?? 1.2}
@@ -638,19 +658,20 @@ export default function CanvasEditor({
   // Attach Transformer to all selected nodes
   useEffect(() => {
     if (!trRef.current || !stageRef.current) return
-    if (selectedLayerIds.length > 0 && !editingTextId && !magicSelectMode) {
+    if (selectedLayerIds.length > 0 && !editingTextId && !magicSelectMode && !eraserMode) {
       const nodes: Konva.Node[] = []
       for (const id of selectedLayerIds) {
         const node = stageRef.current.findOne(`#${id}`)
         if (node) nodes.push(node)
       }
       trRef.current.nodes(nodes)
+      trRef.current.forceUpdate()
       trRef.current.getLayer()?.batchDraw()
       return
     }
     trRef.current.nodes([])
     trRef.current.getLayer()?.batchDraw()
-  }, [selectedLayerIds, layers, editingTextId, magicSelectMode, stageRef])
+  }, [selectedLayerIds, layers, editingTextId, magicSelectMode, eraserMode, stageRef])
 
   // Snap guide calculation
   const handleDragMoveGuide = useCallback(
@@ -970,14 +991,42 @@ export default function CanvasEditor({
               />
 
               {layers.map((layer) => {
-                if (!layer.visible || layer.type === 'group') return null
+                if (!layer.visible) return null
                 const onSelect = (e: any) => {
-                  if (magicSelectMode) return
+                  if (magicSelectMode || eraserMode) return
                   if (e?.evt?.shiftKey) {
                     toggleSelectLayer(layer.id)
                   } else {
                     setSelectedLayerId(layer.id)
                   }
+                }
+
+                if (layer.type === 'group') {
+                  return (
+                    <Rect
+                      key={layer.id}
+                      id={layer.id}
+                      x={layer.x}
+                      y={layer.y}
+                      width={layer.width}
+                      height={layer.height}
+                      fill="transparent"
+                      draggable={!layer.locked}
+                      onClick={onSelect}
+                      onTap={onSelect}
+                      onDragEnd={(e) => {
+                        const dx = e.target.x() - layer.x
+                        const dy = e.target.y() - layer.y
+                        updateLayer(layer.id, { x: e.target.x(), y: e.target.y() }, true)
+                        for (const cid of layer.childrenIds ?? []) {
+                          const child = layers.find((c) => c.id === cid)
+                          if (child) {
+                            updateLayer(cid, { x: child.x + dx, y: child.y + dy })
+                          }
+                        }
+                      }}
+                    />
+                  )
                 }
 
                 if (layer.type === 'image' || layer.type === 'background') {
