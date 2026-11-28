@@ -20,13 +20,11 @@ import {
   Bold,
   FlipHorizontal,
   FlipVertical,
-  ArrowUp,
-  ArrowDown,
-  Lock,
 } from 'lucide-react'
 import CanvasEditor from '../components/editor/CanvasEditor'
 import LeftSidebar from '../components/editor/LeftSidebar'
 import PropertiesPanel from '../components/editor/PropertiesPanel'
+import LayerContextMenu from '../components/editor/LayerContextMenu'
 import ProcessingOverlay from '../components/upload/ProcessingOverlay'
 import { useEditorStore } from '../store/editorStore'
 import { useSAM } from '../hooks/useSAM'
@@ -105,13 +103,14 @@ export default function EditorPage() {
     canRedo,
     addLayer,
     updateLayer,
-    reorderLayers,
+    moveLayerOrder,
     removeSelectedLayers,
     duplicateLayer,
     copySelectedLayers,
     pasteClipboard,
     groupSelectedLayers,
     ungroupLayer,
+    selectAllLayers,
     nudgeSelectedLayers,
     setSelectedLayerId,
     loadEditorProject,
@@ -227,6 +226,21 @@ export default function EditorPage() {
         e.preventDefault()
         if (e.shiftKey && selectedLayerId) ungroupLayer(selectedLayerId)
         else groupSelectedLayers()
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        selectAllLayers()
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ']' && selectedLayerId) {
+        e.preventDefault()
+        moveLayerOrder(selectedLayerId, 'forward')
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '[' && selectedLayerId) {
+        e.preventDefault()
+        moveLayerOrder(selectedLayerId, 'backward')
+      } else if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && selectedLayer) {
+        e.preventDefault()
+        updateLayer(selectedLayer.id, { visible: !selectedLayer.visible }, true)
+      } else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && selectedLayer) {
+        e.preventDefault()
+        updateLayer(selectedLayer.id, { locked: !selectedLayer.locked }, true)
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedLayerIds.length > 0) {
           e.preventDefault()
@@ -676,63 +690,12 @@ export default function EditorPage() {
 
       {/* Right-click Context Menu */}
       {contextMenu && contextMenu.layerId && (
-        <div
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          className={`fixed z-50 min-w-44 rounded-xl border shadow-xl p-1 text-xs ${
-            darkMode ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-neutral-200 text-black'
-          }`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            onClick={() => {
-              duplicateLayer(contextMenu.layerId!)
-              setContextMenu(null)
-            }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
-          >
-            <Copy className="w-3.5 h-3.5" /> Duplicate
-          </button>
-          <button
-            onClick={() => {
-              const idx = layers.findIndex((l) => l.id === contextMenu.layerId)
-              if (idx >= 0 && idx < layers.length - 1) reorderLayers(idx, idx + 1)
-              setContextMenu(null)
-            }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
-          >
-            <ArrowUp className="w-3.5 h-3.5" /> Bring Forward
-          </button>
-          <button
-            onClick={() => {
-              const idx = layers.findIndex((l) => l.id === contextMenu.layerId)
-              if (idx > 0) reorderLayers(idx, idx - 1)
-              setContextMenu(null)
-            }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
-          >
-            <ArrowDown className="w-3.5 h-3.5" /> Send Backward
-          </button>
-          <button
-            onClick={() => {
-              const l = layers.find((x) => x.id === contextMenu.layerId)
-              if (l) updateLayer(l.id, { locked: !l.locked })
-              setContextMenu(null)
-            }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg hover:bg-violet-600 hover:text-white"
-          >
-            <Lock className="w-3.5 h-3.5" /> Toggle Lock
-          </button>
-          <div className="h-px bg-zinc-200/20 my-1" />
-          <button
-            onClick={() => {
-              removeSelectedLayers()
-              setContextMenu(null)
-            }}
-            className="flex items-center gap-2 w-full px-3 py-1.5 rounded-lg text-red-500 hover:bg-red-600 hover:text-white"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> Delete
-          </button>
-        </div>
+        <LayerContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          layerId={contextMenu.layerId}
+          onClose={() => setContextMenu(null)}
+        />
       )}
 
       {/* Toast */}

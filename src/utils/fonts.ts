@@ -40,6 +40,7 @@ export async function loadGoogleFont(
   weight = '400',
   style = 'normal'
 ): Promise<void> {
+  if (typeof document === 'undefined') return
   const cleanName = extractFontName(fontFamily)
   if (!cleanName) return
 

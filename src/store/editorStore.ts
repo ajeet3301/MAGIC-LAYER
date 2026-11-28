@@ -1,10 +1,26 @@
 import { create } from 'zustand'
-import type { LayerItem, EditorProject, ProcessingProgress } from '../types'
+import { LAYER_SCHEMA_VERSION, type LayerItem, type EditorProject, type ProcessingProgress } from '../types'
 import { saveProjectToIDB } from '../utils/storage'
 import { preloadProjectFonts } from '../utils/fonts'
+import {
+  addLayerCmd,
+  alignLayersCmd,
+  createLayerId,
+  distributeLayersCmd,
+  duplicateLayerCmd,
+  moveLayerOrderCmd,
+  recomputeZIndices,
+  removeLayersCmd,
+  reorderLayerCmd,
+  updateLayerCmd,
+  type AlignMode,
+  type DistributeMode,
+  type OrderDirection,
+} from './layerCommands'
 
 interface HistoryState {
   layers: LayerItem[]
+  selectedLayerIds: string[]
   canvasWidth: number
   canvasHeight: number
 }
@@ -16,11 +32,9 @@ export interface ToastMessage {
 }
 
 interface EditorStore {
-  // Project
   project: EditorProject | null
   setProject: (project: EditorProject | null) => void
 
-  // Canvas
   canvasWidth: number
   canvasHeight: number
   setCanvasSize: (width: number, height: number) => void
@@ -31,12 +45,16 @@ interface EditorStore {
   snapToGuides: boolean
   setSnapToGuides: (snap: boolean) => void
 
-  // Theme
   darkMode: boolean
   setDarkMode: (dark: boolean) => void
 
-  // Layers
+  // Single source of truth for ordered layers
   layers: LayerItem[]
+  soloLayerId: string | null
+  hoveredLayerId: string | null
+  setHoveredLayerId: (id: string | null) => void
+  toggleSoloLayer: (id: string) => void
+
   setLayers: (layers: LayerItem[]) => void
   addLayer: (layer: LayerItem) => void
   updateLayer: (id: string, updates: Partial<LayerItem>, recordHistory?: boolean) => void
@@ -45,23 +63,29 @@ interface EditorStore {
   removeSelectedLayers: () => void
   duplicateLayer: (id: string) => void
   reorderLayers: (fromIndex: number, toIndex: number) => void
+  moveLayerOrder: (id: string, direction: OrderDirection) => void
+  alignSelectedLayers: (mode: AlignMode) => void
+  distributeSelectedLayers: (mode: DistributeMode) => void
   groupSelectedLayers: () => void
   ungroupLayer: (groupId: string) => void
+  toggleGroupCollapse: (groupId: string) => void
+  mergeDownLayer: (id: string) => Promise<void>
   nudgeSelectedLayers: (dx: number, dy: number) => void
 
-  // Selection (single + multi)
+  // Two-way Selection
   selectedLayerId: string | null
   selectedLayerIds: string[]
   setSelectedLayerId: (id: string | null) => void
   setSelectedLayerIds: (ids: string[]) => void
   toggleSelectLayer: (id: string) => void
+  selectAllLayers: () => void
 
   // Clipboard
   clipboard: LayerItem[]
   copySelectedLayers: () => void
   pasteClipboard: () => void
 
-  // History (undo/redo — 60 steps)
+  // History (100 steps)
   history: HistoryState[]
   historyIndex: number
   pushHistory: () => void
@@ -76,18 +100,14 @@ interface EditorStore {
   toast: ToastMessage | null
   showToast: (text: string, type?: ToastMessage['type']) => void
 
-  // Original image
   originalImageUrl: string | null
   setOriginalImageUrl: (url: string | null) => void
 
-  // Hydrate full project (from IDB or JSON)
-  loadEditorProject: (project: EditorProject) => void
-
-  // Reset
+  loadEditorProject: (project: EditorProject) => Promise<void>
   reset: () => void
 }
 
-const MAX_HISTORY = 60
+const MAX_HISTORY = 100
 
 const defaultProcessing: ProcessingProgress = {
   status: 'idle',
@@ -101,6 +121,7 @@ function scheduleAutoSave(state: EditorStore) {
   if (autoSaveTimer) clearTimeout(autoSaveTimer)
   autoSaveTimer = setTimeout(() => {
     saveProjectToIDB({
+      schemaVersion: LAYER_SCHEMA_VERSION,
       id: state.project?.id ?? 'autosave-current',
       name: state.project?.name ?? 'Untitled Design',
       createdAt: state.project?.createdAt ?? Date.now(),
@@ -109,7 +130,7 @@ function scheduleAutoSave(state: EditorStore) {
       canvasHeight: state.canvasHeight,
       layers: state.layers,
     })
-  }, 600)
+  }, 1000) // Debounced 1s auto-save
 }
 
 export const useEditorStore = create<EditorStore>((set, get) => ({
@@ -130,101 +151,101 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setDarkMode: (darkMode) => set({ darkMode }),
 
   layers: [],
+  soloLayerId: null,
+  hoveredLayerId: null,
+  setHoveredLayerId: (hoveredLayerId) => set({ hoveredLayerId }),
+  toggleSoloLayer: (id) =>
+    set((state) => ({ soloLayerId: state.soloLayerId === id ? null : id })),
+
   setLayers: (layers) => {
-    set({ layers })
+    set({ layers: recomputeZIndices(layers), soloLayerId: null })
     get().pushHistory()
     scheduleAutoSave(get())
   },
   addLayer: (layer) => {
-    set((state) => ({ layers: [...state.layers, layer] }))
+    set((state) => ({ layers: addLayerCmd(state.layers, layer) }))
     get().pushHistory()
     scheduleAutoSave(get())
   },
   updateLayer: (id, updates, recordHistory = false) => {
-    set((state) => ({
-      layers: state.layers.map((l) => (l.id === id ? { ...l, ...updates } : l)),
-    }))
+    set((state) => ({ layers: updateLayerCmd(state.layers, id, updates) }))
     if (recordHistory) get().pushHistory()
     scheduleAutoSave(get())
   },
   renameLayer: (id, name) => {
     const trimmed = name.trim()
     if (!trimmed) return
-    set((state) => ({
-      layers: state.layers.map((l) => (l.id === id ? { ...l, name: trimmed } : l)),
-    }))
+    set((state) => ({ layers: updateLayerCmd(state.layers, id, { name: trimmed }) }))
     get().pushHistory()
     scheduleAutoSave(get())
   },
   removeLayer: (id) => {
     set((state) => {
-      const target = state.layers.find((l) => l.id === id)
-      const idsToRemove = new Set<string>([id])
-      if (target?.type === 'group' && target.childrenIds) {
-        target.childrenIds.forEach((cid) => idsToRemove.add(cid))
-      }
-      const nextLayers = state.layers.filter((l) => !idsToRemove.has(l.id))
-      const nextSelectedIds = state.selectedLayerIds.filter((sid) => !idsToRemove.has(sid))
+      const nextLayers = removeLayersCmd(state.layers, [id])
+      const validIds = new Set(nextLayers.map((l) => l.id))
+      const nextSelected = state.selectedLayerIds.filter((sid) => validIds.has(sid))
       return {
         layers: nextLayers,
-        selectedLayerIds: nextSelectedIds,
-        selectedLayerId: nextSelectedIds[0] ?? null,
+        selectedLayerIds: nextSelected,
+        selectedLayerId: nextSelected[0] ?? null,
+        soloLayerId: state.soloLayerId && validIds.has(state.soloLayerId) ? state.soloLayerId : null,
       }
     })
     get().pushHistory()
     scheduleAutoSave(get())
   },
   removeSelectedLayers: () => {
-    const { selectedLayerIds, layers } = get()
+    const { selectedLayerIds } = get()
     if (selectedLayerIds.length === 0) return
-    const toRemove = new Set<string>()
-    for (const id of selectedLayerIds) {
-      const l = layers.find((item) => item.id === id)
-      if (l?.locked) continue
-      toRemove.add(id)
-      if (l?.type === 'group' && l.childrenIds) {
-        l.childrenIds.forEach((cid) => toRemove.add(cid))
+    set((state) => {
+      const nextLayers = removeLayersCmd(state.layers, selectedLayerIds)
+      const validIds = new Set(nextLayers.map((l) => l.id))
+      const nextSelected = state.selectedLayerIds.filter((sid) => validIds.has(sid))
+      return {
+        layers: nextLayers,
+        selectedLayerIds: nextSelected,
+        selectedLayerId: nextSelected[0] ?? null,
       }
-    }
-    if (toRemove.size === 0) return
-    set((state) => ({
-      layers: state.layers.filter((l) => !toRemove.has(l.id)),
-      selectedLayerIds: [],
-      selectedLayerId: null,
-    }))
+    })
     get().pushHistory()
     scheduleAutoSave(get())
   },
   duplicateLayer: (id) => {
-    const state = get()
-    const layer = state.layers.find((l) => l.id === id)
-    if (!layer) return
-    const newId = `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const newLayer: LayerItem = {
-      ...JSON.parse(JSON.stringify(layer)),
-      id: newId,
-      name: `${layer.name} Copy`,
-      locked: false,
-      x: layer.x + 20,
-      y: layer.y + 20,
-    }
-    set((s) => ({
-      layers: [...s.layers, newLayer],
-      selectedLayerId: newId,
-      selectedLayerIds: [newId],
-    }))
+    const res = duplicateLayerCmd(get().layers, id)
+    if (!res.newId) return
+    set({
+      layers: res.layers,
+      selectedLayerId: res.newId,
+      selectedLayerIds: [res.newId],
+    })
     get().pushHistory()
     scheduleAutoSave(get())
   },
   reorderLayers: (fromIndex, toIndex) => {
     if (fromIndex === toIndex) return
-    set((state) => {
-      const newLayers = [...state.layers]
-      const [moved] = newLayers.splice(fromIndex, 1)
-      if (!moved) return state
-      newLayers.splice(toIndex, 0, moved)
-      return { layers: newLayers }
-    })
+    set((state) => ({ layers: reorderLayerCmd(state.layers, fromIndex, toIndex) }))
+    get().pushHistory()
+    scheduleAutoSave(get())
+  },
+  moveLayerOrder: (id, direction) => {
+    set((state) => ({ layers: moveLayerOrderCmd(state.layers, id, direction) }))
+    get().pushHistory()
+    scheduleAutoSave(get())
+  },
+  alignSelectedLayers: (mode) => {
+    const { layers, selectedLayerIds, canvasWidth, canvasHeight } = get()
+    if (selectedLayerIds.length === 0) return
+    set({ layers: alignLayersCmd(layers, selectedLayerIds, mode, canvasWidth, canvasHeight) })
+    get().pushHistory()
+    scheduleAutoSave(get())
+  },
+  distributeSelectedLayers: (mode) => {
+    const { layers, selectedLayerIds } = get()
+    if (selectedLayerIds.length < 3) {
+      get().showToast('Select at least 3 layers to distribute', 'info')
+      return
+    }
+    set({ layers: distributeLayersCmd(layers, selectedLayerIds, mode) })
     get().pushHistory()
     scheduleAutoSave(get())
   },
@@ -238,18 +259,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       return
     }
 
-    let minX = Infinity,
-      minY = Infinity,
-      maxX = -Infinity,
-      maxY = -Infinity
-    for (const l of targets) {
-      minX = Math.min(minX, l.x)
-      minY = Math.min(minY, l.y)
-      maxX = Math.max(maxX, l.x + l.width)
-      maxY = Math.max(maxY, l.y + l.height)
-    }
+    const minX = Math.min(...targets.map((l) => l.x))
+    const minY = Math.min(...targets.map((l) => l.y))
+    const maxX = Math.max(...targets.map((l) => l.x + l.width))
+    const maxY = Math.max(...targets.map((l) => l.y + l.height))
 
-    const groupId = `group-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const groupId = createLayerId()
     const childIds = targets.map((t) => t.id)
     const groupLayer: LayerItem = {
       id: groupId,
@@ -258,6 +273,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       visible: true,
       locked: false,
       opacity: 1,
+      parentId: null,
+      collapsed: false,
       x: minX,
       y: minY,
       width: Math.max(10, maxX - minX),
@@ -267,13 +284,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     }
 
     const updatedLayers = layers.map((l) =>
-      childIds.includes(l.id) ? { ...l, groupId } : l
+      childIds.includes(l.id) ? { ...l, parentId: groupId, groupId } : l
     )
     const lastIdx = Math.max(...childIds.map((cid) => updatedLayers.findIndex((l) => l.id === cid)))
     updatedLayers.splice(lastIdx + 1, 0, groupLayer)
 
     set({
-      layers: updatedLayers,
+      layers: recomputeZIndices(updatedLayers),
       selectedLayerId: groupId,
       selectedLayerIds: [groupId],
     })
@@ -286,13 +303,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const group = layers.find((l) => l.id === groupId && l.type === 'group')
     if (!group) return
 
-    const childIds = group.childrenIds ?? []
+    const childIds = layers
+      .filter((l) => l.parentId === groupId || l.groupId === groupId || group.childrenIds?.includes(l.id))
+      .map((l) => l.id)
+
     const nextLayers = layers
       .filter((l) => l.id !== groupId)
-      .map((l) => (childIds.includes(l.id) ? { ...l, groupId: undefined } : l))
+      .map((l) => (childIds.includes(l.id) ? { ...l, parentId: null, groupId: undefined } : l))
 
     set({
-      layers: nextLayers,
+      layers: recomputeZIndices(nextLayers),
       selectedLayerIds: childIds,
       selectedLayerId: childIds[0] ?? null,
     })
@@ -300,13 +320,113 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     scheduleAutoSave(get())
     get().showToast('Group ungrouped', 'info')
   },
+  toggleGroupCollapse: (groupId) => {
+    set((state) => ({
+      layers: state.layers.map((l) =>
+        l.id === groupId && l.type === 'group' ? { ...l, collapsed: !l.collapsed } : l
+      ),
+    }))
+  },
+  mergeDownLayer: async (id) => {
+    const { layers, canvasWidth, canvasHeight } = get()
+    const idx = layers.findIndex((l) => l.id === id)
+    if (idx <= 0) {
+      get().showToast('No layer below to merge with', 'info')
+      return
+    }
+    const upper = layers[idx]
+    const lower = layers[idx - 1]
+    if (upper.locked || lower.locked) {
+      get().showToast('Unlock both layers before merging', 'info')
+      return
+    }
+
+    const canvas = document.createElement('canvas')
+    canvas.width = canvasWidth
+    canvas.height = canvasHeight
+    const ctx = canvas.getContext('2d')!
+
+    const drawItem = async (item: LayerItem) => {
+      if (!item.visible) return
+      ctx.save()
+      ctx.globalAlpha = item.opacity ?? 1
+      if ((item.type === 'image' || item.type === 'background') && item.imageData) {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image()
+          el.crossOrigin = 'anonymous'
+          el.onload = () => resolve(el)
+          el.onerror = reject
+          el.src = item.imageData!
+        })
+        ctx.drawImage(img, item.x, item.y, item.width, item.height)
+      } else if (item.type === 'background') {
+        ctx.fillStyle = item.backgroundColor ?? '#ffffff'
+        ctx.fillRect(item.x, item.y, item.width, item.height)
+      } else if (item.type === 'shape') {
+        ctx.fillStyle = item.shapeFill ?? '#000000'
+        if (item.shapeType === 'circle') {
+          ctx.beginPath()
+          ctx.ellipse(
+            item.x + item.width / 2,
+            item.y + item.height / 2,
+            item.width / 2,
+            item.height / 2,
+            0,
+            0,
+            Math.PI * 2
+          )
+          ctx.fill()
+        } else {
+          ctx.fillRect(item.x, item.y, item.width, item.height)
+        }
+      } else if (item.type === 'text' && item.text) {
+        ctx.font = `${item.fontWeight === 'bold' ? 'bold ' : ''}${item.fontSize ?? 16}px ${
+          item.fontFamily ?? 'Inter, sans-serif'
+        }`
+        ctx.fillStyle = item.fill ?? '#000000'
+        ctx.textBaseline = 'top'
+        ctx.fillText(item.text, item.x, item.y, item.width)
+      }
+      ctx.restore()
+    }
+
+    await drawItem(lower)
+    await drawItem(upper)
+
+    const mergedId = createLayerId()
+    const mergedLayer: LayerItem = {
+      id: mergedId,
+      name: `${upper.name} + ${lower.name}`,
+      type: 'image',
+      visible: true,
+      locked: false,
+      opacity: 1,
+      x: 0,
+      y: 0,
+      width: canvasWidth,
+      height: canvasHeight,
+      rotation: 0,
+      imageData: canvas.toDataURL('image/png'),
+    }
+
+    const next = [...layers]
+    next.splice(idx - 1, 2, mergedLayer)
+    set({
+      layers: recomputeZIndices(next),
+      selectedLayerId: mergedId,
+      selectedLayerIds: [mergedId],
+    })
+    get().pushHistory()
+    scheduleAutoSave(get())
+    get().showToast('Merged layers', 'success')
+  },
   nudgeSelectedLayers: (dx, dy) => {
     const { selectedLayerIds, layers } = get()
     if (selectedLayerIds.length === 0) return
     set({
-      layers: layers.map((l) => {
+      layers: layers.map((l, idx) => {
         if (!selectedLayerIds.includes(l.id) || l.locked) return l
-        return { ...l, x: l.x + dx, y: l.y + dy }
+        return updateLayerCmd([l], l.id, { x: l.x + dx, y: l.y + dy })[0] ?? { ...l, zIndex: idx }
       }),
     })
     scheduleAutoSave(get())
@@ -335,6 +455,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         selectedLayerId: next[0] ?? null,
       }
     }),
+  selectAllLayers: () =>
+    set((state) => {
+      const ids = state.layers.filter((l) => l.visible && !l.locked && l.type !== 'background').map((l) => l.id)
+      return { selectedLayerIds: ids, selectedLayerId: ids[0] ?? null }
+    }),
 
   clipboard: [],
   copySelectedLayers: () => {
@@ -349,19 +474,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (clipboard.length === 0) return
     const newIds: string[] = []
     const cloned = clipboard.map((item) => {
-      const id = `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const id = createLayerId()
       newIds.push(id)
       return {
         ...JSON.parse(JSON.stringify(item)),
         id,
-        name: `${item.name} Copy`,
+        name: `Copy of ${item.name}`,
         locked: false,
         x: item.x + 24,
         y: item.y + 24,
       } as LayerItem
     })
     set((state) => ({
-      layers: [...state.layers, ...cloned],
+      layers: recomputeZIndices([...state.layers, ...cloned]),
       selectedLayerIds: newIds,
       selectedLayerId: newIds[0] ?? null,
     }))
@@ -369,15 +494,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     scheduleAutoSave(get())
   },
 
-  history: [{ layers: [], canvasWidth: 800, canvasHeight: 600 }],
+  history: [{ layers: [], selectedLayerIds: [], canvasWidth: 800, canvasHeight: 600 }],
   historyIndex: 0,
   canUndo: false,
   canRedo: false,
 
   pushHistory: () => {
-    const { layers, canvasWidth, canvasHeight, history, historyIndex } = get()
+    const { layers, selectedLayerIds, canvasWidth, canvasHeight, history, historyIndex } = get()
     const newHistory = history.slice(0, historyIndex + 1)
-    newHistory.push({ layers: JSON.parse(JSON.stringify(layers)), canvasWidth, canvasHeight })
+    newHistory.push({
+      layers: JSON.parse(JSON.stringify(layers)),
+      selectedLayerIds: [...selectedLayerIds],
+      canvasWidth,
+      canvasHeight,
+    })
     if (newHistory.length > MAX_HISTORY) newHistory.shift()
     set({
       history: newHistory,
@@ -390,36 +520,36 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const { history, historyIndex } = get()
     if (historyIndex <= 0) return
     const newIndex = historyIndex - 1
-    const state = history[newIndex]
-    const restored: LayerItem[] = JSON.parse(JSON.stringify(state.layers))
+    const snap = history[newIndex]
+    const restored: LayerItem[] = JSON.parse(JSON.stringify(snap.layers))
     preloadProjectFonts(restored)
     set({
       layers: restored,
-      canvasWidth: state.canvasWidth,
-      canvasHeight: state.canvasHeight,
+      selectedLayerIds: [...snap.selectedLayerIds],
+      selectedLayerId: snap.selectedLayerIds[0] ?? null,
+      canvasWidth: snap.canvasWidth,
+      canvasHeight: snap.canvasHeight,
       historyIndex: newIndex,
       canUndo: newIndex > 0,
       canRedo: true,
-      selectedLayerId: null,
-      selectedLayerIds: [],
     })
   },
   redo: () => {
     const { history, historyIndex } = get()
     if (historyIndex >= history.length - 1) return
     const newIndex = historyIndex + 1
-    const state = history[newIndex]
-    const restored: LayerItem[] = JSON.parse(JSON.stringify(state.layers))
+    const snap = history[newIndex]
+    const restored: LayerItem[] = JSON.parse(JSON.stringify(snap.layers))
     preloadProjectFonts(restored)
     set({
       layers: restored,
-      canvasWidth: state.canvasWidth,
-      canvasHeight: state.canvasHeight,
+      selectedLayerIds: [...snap.selectedLayerIds],
+      selectedLayerId: snap.selectedLayerIds[0] ?? null,
+      canvasWidth: snap.canvasWidth,
+      canvasHeight: snap.canvasHeight,
       historyIndex: newIndex,
       canUndo: true,
       canRedo: newIndex < history.length - 1,
-      selectedLayerId: null,
-      selectedLayerIds: [],
     })
   },
 
@@ -438,16 +568,25 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   originalImageUrl: null,
   setOriginalImageUrl: (url) => set({ originalImageUrl: url }),
 
-  loadEditorProject: (project) => {
-    preloadProjectFonts(project.layers)
+  loadEditorProject: async (project) => {
+    const normalized = recomputeZIndices(project.layers)
+    await preloadProjectFonts(normalized)
     set({
-      project,
+      project: { ...project, schemaVersion: LAYER_SCHEMA_VERSION, layers: normalized },
       canvasWidth: project.canvasWidth,
       canvasHeight: project.canvasHeight,
-      layers: project.layers,
+      layers: normalized,
+      soloLayerId: null,
       selectedLayerId: null,
       selectedLayerIds: [],
-      history: [{ layers: JSON.parse(JSON.stringify(project.layers)), canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight }],
+      history: [
+        {
+          layers: JSON.parse(JSON.stringify(normalized)),
+          selectedLayerIds: [],
+          canvasWidth: project.canvasWidth,
+          canvasHeight: project.canvasHeight,
+        },
+      ],
       historyIndex: 0,
       canUndo: false,
       canRedo: false,
@@ -458,10 +597,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set({
       project: null,
       layers: [],
+      soloLayerId: null,
+      hoveredLayerId: null,
       selectedLayerId: null,
       selectedLayerIds: [],
-      history: [],
-      historyIndex: -1,
+      history: [{ layers: [], selectedLayerIds: [], canvasWidth: 800, canvasHeight: 600 }],
+      historyIndex: 0,
       canUndo: false,
       canRedo: false,
       processing: defaultProcessing,

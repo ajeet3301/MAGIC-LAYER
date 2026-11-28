@@ -1,4 +1,6 @@
-// Core layer/editor types for Magic Layer
+// Core layer/editor types & versioned schema for Magic Layer
+
+export const LAYER_SCHEMA_VERSION = 2
 
 export type LayerType = 'image' | 'text' | 'shape' | 'svg' | 'group' | 'background'
 
@@ -27,6 +29,30 @@ export interface ImageFilters {
   sepia: boolean
 }
 
+export interface LayerTransform {
+  x: number
+  y: number
+  w: number
+  h: number
+  rotation: number
+  scaleX: number
+  scaleY: number
+  flipX: boolean
+  flipY: boolean
+}
+
+export interface LayerMask {
+  shape: MaskShape
+  inverted?: boolean
+}
+
+export interface LayerEffects {
+  filters?: ImageFilters
+  textShadow?: { enabled: boolean; color: string; blur: number; offsetX: number; offsetY: number }
+  textOutline?: { enabled: boolean; color: string; width: number }
+  textGradient?: { enabled: boolean; from: string; to: string; angle: number }
+}
+
 export interface LayerItem {
   id: string
   name: string
@@ -35,6 +61,15 @@ export interface LayerItem {
   locked: boolean
   opacity: number
   blendMode?: BlendMode
+  parentId?: string | null
+  zIndex?: number
+  collapsed?: boolean
+  transform?: LayerTransform
+  mask?: LayerMask
+  effects?: LayerEffects
+  props?: Record<string, unknown>
+
+  // Flat transform/prop fields kept synced for Konva & existing tools
   x: number
   y: number
   width: number
@@ -43,14 +78,12 @@ export interface LayerItem {
   groupId?: string
 
   // Image & Background layers
-  imageData?: string // base64 PNG/WebP data URL or object URL
+  imageData?: string
   flipX?: boolean
   flipY?: boolean
   crop?: { x: number; y: number; width: number; height: number }
   filters?: ImageFilters
   maskShape?: MaskShape
-
-  // Background solid color (when type === 'background' without imageData)
   backgroundColor?: string
 
   // Text layers
@@ -65,7 +98,7 @@ export interface LayerItem {
   textGradient?: { enabled: boolean; from: string; to: string; angle: number }
   textShadow?: { enabled: boolean; color: string; blur: number; offsetX: number; offsetY: number }
   textOutline?: { enabled: boolean; color: string; width: number }
-  textCurve?: number // -100 to 100 (0 = straight)
+  textCurve?: number
 
   // Shape layers
   shapeType?: 'rect' | 'circle' | 'triangle' | 'star' | 'line'
@@ -75,7 +108,7 @@ export interface LayerItem {
   cornerRadius?: number
 
   // SVG / Icon layers
-  svgData?: string // Raw SVG markup or path data
+  svgData?: string
   svgFill?: string
 
   // Group layers
@@ -83,6 +116,7 @@ export interface LayerItem {
 }
 
 export interface EditorProject {
+  schemaVersion?: number
   id: string
   name: string
   createdAt: number

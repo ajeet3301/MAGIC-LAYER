@@ -1,4 +1,5 @@
-import type { EditorProject, LayerItem } from '../types'
+import { LAYER_SCHEMA_VERSION, type EditorProject, type LayerItem } from '../types'
+import { recomputeZIndices } from '../store/layerCommands'
 
 const DB_NAME = 'magic-layer-db'
 const STORE_NAME = 'projects'
@@ -102,6 +103,36 @@ export async function clearProjectFromIDB(): Promise<void> {
   }
 }
 
+export function serializeProject(
+  layers: LayerItem[],
+  canvasWidth: number,
+  canvasHeight: number,
+  name = 'magic-layer-project'
+): EditorProject {
+  return {
+    schemaVersion: LAYER_SCHEMA_VERSION,
+    id: `proj-${Date.now()}`,
+    name,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    canvasWidth,
+    canvasHeight,
+    layers: recomputeZIndices(layers),
+  }
+}
+
+export function deserializeProject(jsonText: string): EditorProject {
+  const parsed = JSON.parse(jsonText) as EditorProject
+  if (!parsed || !Array.isArray(parsed.layers) || !parsed.canvasWidth || !parsed.canvasHeight) {
+    throw new Error('Invalid Magic Layer project JSON file')
+  }
+  return {
+    ...parsed,
+    schemaVersion: LAYER_SCHEMA_VERSION,
+    layers: recomputeZIndices(parsed.layers),
+  }
+}
+
 export async function exportProjectToJson(
   layers: LayerItem[],
   canvasWidth: number,
@@ -109,25 +140,11 @@ export async function exportProjectToJson(
   name = 'magic-layer-project'
 ): Promise<Blob> {
   const portableLayers = await makeLayersPortable(layers)
-
-  const payload: EditorProject = {
-    id: `proj-${Date.now()}`,
-    name,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    canvasWidth,
-    canvasHeight,
-    layers: portableLayers,
-  }
-
+  const payload = serializeProject(portableLayers, canvasWidth, canvasHeight, name)
   return new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
 }
 
 export async function parseProjectJson(file: File): Promise<EditorProject> {
   const text = await file.text()
-  const parsed = JSON.parse(text) as EditorProject
-  if (!parsed || !Array.isArray(parsed.layers) || !parsed.canvasWidth || !parsed.canvasHeight) {
-    throw new Error('Invalid Magic Layer project JSON file')
-  }
-  return parsed
+  return deserializeProject(text)
 }

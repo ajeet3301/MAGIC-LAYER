@@ -1,273 +1,16 @@
-import { useCallback, useState } from 'react'
-import {
-  Eye,
-  EyeOff,
-  Lock,
-  Unlock,
-  Trash2,
-  Copy,
-  GripVertical,
-  Image,
-  Type,
-  Square,
-  Shapes,
-  Folder,
-  Layers as LayersIcon,
-  Pencil,
-  Group,
-  Ungroup,
-} from 'lucide-react'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import { Image, Group, Ungroup, Search, X } from 'lucide-react'
 import { useEditorStore } from '../../store/editorStore'
-import type { LayerItem } from '../../types'
+import { LayerRow } from './LayerRow'
+import LayerContextMenu from './LayerContextMenu'
+import type { LayerType } from '../../types'
 
-function LayerTypeIcon({ type }: { type: LayerItem['type'] }) {
-  switch (type) {
-    case 'text':
-      return <Type className="w-3 h-3 text-violet-600" />
-    case 'shape':
-      return <Square className="w-3 h-3 text-blue-600" />
-    case 'svg':
-      return <Shapes className="w-3 h-3 text-emerald-600" />
-    case 'group':
-      return <Folder className="w-3 h-3 text-amber-600" />
-    case 'background':
-      return <LayersIcon className="w-3 h-3 text-neutral-500" />
-    default:
-      return <Image className="w-3 h-3 text-neutral-700" />
-  }
-}
-
-interface LayerRowProps {
-  layer: LayerItem
-  index: number
-  isSelected: boolean
-  onDragStartRow: (index: number) => void
-  onDropRow: (targetIndex: number, draggedIndex?: number) => void
-}
-
-function LayerRow({
-  layer,
-  index,
-  isSelected,
-  onDragStartRow,
-  onDropRow,
-}: LayerRowProps) {
-  const {
-    updateLayer,
-    renameLayer,
-    removeLayer,
-    duplicateLayer,
-    setSelectedLayerId,
-    toggleSelectLayer,
-    darkMode,
-  } = useEditorStore()
-
-  const [isRenaming, setIsRenaming] = useState(false)
-  const [draftName, setDraftName] = useState(layer.name)
-  const [isDragOver, setIsDragOver] = useState(false)
-
-  const handleVisibility = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation()
-      updateLayer(layer.id, { visible: !layer.visible })
-    },
-    [layer.id, layer.visible, updateLayer]
-  )
-
-  const handleLock = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation()
-      updateLayer(layer.id, { locked: !layer.locked })
-    },
-    [layer.id, layer.locked, updateLayer]
-  )
-
-  const handleDelete = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation()
-      removeLayer(layer.id)
-    },
-    [layer.id, removeLayer]
-  )
-
-  const handleDuplicate = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation()
-      duplicateLayer(layer.id)
-    },
-    [layer.id, duplicateLayer]
-  )
-
-  const commitRename = () => {
-    renameLayer(layer.id, draftName)
-    setIsRenaming(false)
-  }
-
-  return (
-    <div
-      draggable={!isRenaming}
-      onDragStart={(e) => {
-        e.dataTransfer.setData('text/plain', String(index))
-        e.dataTransfer.effectAllowed = 'move'
-        onDragStartRow(index)
-      }}
-      onDragOver={(e) => {
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'move'
-        setIsDragOver(true)
-      }}
-      onDragLeave={() => setIsDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault()
-        setIsDragOver(false)
-        const raw = e.dataTransfer.getData('text/plain')
-        const parsed = raw !== '' ? Number(raw) : undefined
-        onDropRow(index, Number.isFinite(parsed) ? parsed : undefined)
-      }}
-      className={`
-        group flex items-center gap-2 px-2.5 py-2 cursor-pointer select-none
-        border-b transition-colors
-        ${darkMode ? 'border-zinc-800' : 'border-neutral-100'}
-        ${isDragOver ? 'border-t-2 border-t-violet-500' : ''}
-        ${
-          isSelected
-            ? darkMode
-              ? 'bg-zinc-800 border-l-2 border-l-violet-500'
-              : 'bg-violet-50/70 border-l-2 border-l-violet-600'
-            : darkMode
-            ? 'hover:bg-zinc-800/50'
-            : 'hover:bg-neutral-50'
-        }
-        ${layer.groupId ? 'pl-5' : ''}
-      `}
-      onClick={(e) => {
-        if (e.shiftKey || e.ctrlKey || e.metaKey) {
-          toggleSelectLayer(layer.id)
-        } else {
-          setSelectedLayerId(layer.id)
-        }
-      }}
-    >
-      <GripVertical className="w-3.5 h-3.5 text-neutral-400 shrink-0 cursor-grab" />
-
-      {/* Thumbnail */}
-      <div
-        className={`w-8 h-8 rounded border overflow-hidden shrink-0 flex items-center justify-center ${
-          darkMode ? 'border-zinc-700 bg-zinc-900' : 'border-neutral-200 bg-neutral-100'
-        }`}
-      >
-        {(layer.type === 'image' || layer.type === 'background') && layer.imageData ? (
-          <img src={layer.imageData} alt="" className="w-full h-full object-cover" />
-        ) : layer.type === 'background' ? (
-          <div className="w-full h-full" style={{ background: layer.backgroundColor ?? '#fff' }} />
-        ) : layer.type === 'text' ? (
-          <Type className="w-4 h-4 text-violet-500" />
-        ) : layer.type === 'group' ? (
-          <Folder className="w-4 h-4 text-amber-500" />
-        ) : layer.type === 'svg' ? (
-          <Shapes className="w-4 h-4 text-emerald-500" />
-        ) : (
-          <Square className="w-4 h-4 text-blue-500" />
-        )}
-      </div>
-
-      {/* Name + rename */}
-      <div className="flex-1 min-w-0">
-        {isRenaming ? (
-          <input
-            autoFocus
-            value={draftName}
-            onChange={(e) => setDraftName(e.target.value)}
-            onBlur={commitRename}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitRename()
-              if (e.key === 'Escape') {
-                setDraftName(layer.name)
-                setIsRenaming(false)
-              }
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full text-xs px-1 py-0.5 rounded border border-violet-500 bg-white text-black outline-none"
-          />
-        ) : (
-          <div
-            className="flex items-center gap-1.5"
-            onDoubleClick={(e) => {
-              e.stopPropagation()
-              setDraftName(layer.name)
-              setIsRenaming(true)
-            }}
-          >
-            <LayerTypeIcon type={layer.type} />
-            <span
-              className={`text-xs font-medium truncate ${
-                isSelected
-                  ? darkMode
-                    ? 'text-white'
-                    : 'text-black'
-                  : darkMode
-                  ? 'text-zinc-300'
-                  : 'text-neutral-700'
-              }`}
-            >
-              {layer.name}
-            </span>
-          </div>
-        )}
-        {layer.type === 'text' && !isRenaming && (
-          <p className="text-[11px] text-neutral-400 truncate">{layer.text?.slice(0, 22)}</p>
-        )}
-      </div>
-
-      {/* Quick actions */}
-      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            setDraftName(layer.name)
-            setIsRenaming(true)
-          }}
-          className="p-1 rounded hover:bg-neutral-200/70"
-          title="Rename"
-        >
-          <Pencil className="w-3 h-3 text-neutral-500" />
-        </button>
-        <button onClick={handleDuplicate} className="p-1 rounded hover:bg-neutral-200/70" title="Duplicate">
-          <Copy className="w-3 h-3 text-neutral-500" />
-        </button>
-        <button onClick={handleDelete} className="p-1 rounded hover:bg-neutral-200/70" title="Delete">
-          <Trash2 className="w-3 h-3 text-neutral-500" />
-        </button>
-      </div>
-
-      {/* Visibility + Lock */}
-      <div className="flex items-center gap-0.5">
-        <button
-          onClick={handleVisibility}
-          className={`p-1 rounded transition-colors ${
-            layer.visible ? 'text-neutral-500 hover:text-black' : 'text-neutral-300 hover:text-neutral-500'
-          }`}
-          title={layer.visible ? 'Hide layer' : 'Show layer'}
-        >
-          {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-        </button>
-        <button
-          onClick={handleLock}
-          className={`p-1 rounded transition-colors ${
-            layer.locked ? 'text-violet-600' : 'text-neutral-300 hover:text-neutral-500'
-          }`}
-          title={layer.locked ? 'Unlock layer' : 'Lock layer'}
-        >
-          {layer.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-        </button>
-      </div>
-    </div>
-  )
-}
+const ROW_HEIGHT = 44
 
 export default function LayersPanel() {
   const {
     layers,
+    soloLayerId,
     selectedLayerIds,
     selectedLayerId,
     addLayer,
@@ -275,12 +18,59 @@ export default function LayersPanel() {
     reorderLayers,
     groupSelectedLayers,
     ungroupLayer,
+    alignSelectedLayers,
+    distributeSelectedLayers,
     canvasWidth,
     canvasHeight,
     darkMode,
   } = useEditorStore()
 
   const [dragIndex, setDragIndex] = useState<number | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [typeFilter, setTypeFilter] = useState<LayerType | 'all'>('all')
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; layerId: string } | null>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
+
+  // Scroll to selected layer when selected from canvas
+  useEffect(() => {
+    if (!selectedLayerId) return
+    const el = rowRefs.current.get(selectedLayerId)
+    if (el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [selectedLayerId])
+
+  const collapsedGroupIds = useMemo(
+    () => new Set(layers.filter((l) => l.type === 'group' && l.collapsed).map((l) => l.id)),
+    [layers]
+  )
+
+  const visibleRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    const reversed = [...layers]
+      .map((layer, originalIndex) => ({ layer, originalIndex }))
+      .reverse()
+
+    return reversed.filter(({ layer }) => {
+      const parent = layer.parentId ?? layer.groupId
+      if (parent && collapsedGroupIds.has(parent)) return false
+      if (typeFilter !== 'all' && layer.type !== typeFilter) return false
+      if (q && !layer.name.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [layers, collapsedGroupIds, typeFilter, searchQuery])
+
+  // Virtualize automatically when > 100 layers
+  const useVirtual = visibleRows.length > 100
+  const viewportH = 520
+  const startIdx = useVirtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 5) : 0
+  const endIdx = useVirtual
+    ? Math.min(visibleRows.length, Math.ceil((scrollTop + viewportH) / ROW_HEIGHT) + 5)
+    : visibleRows.length
+  const renderedRows = visibleRows.slice(startIdx, endIdx)
 
   const selectedLayer = layers.find((l) => l.id === selectedLayerId)
   const canGroup = selectedLayerIds.length >= 2
@@ -335,39 +125,42 @@ export default function LayersPanel() {
   const handleAddImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
-    const url = URL.createObjectURL(file)
-    const img = new window.Image()
-    img.onload = () => {
-      const maxW = canvasWidth * 0.6
-      const maxH = canvasHeight * 0.6
-      const ratio = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight)
-      const w = Math.round(img.naturalWidth * ratio)
-      const h = Math.round(img.naturalHeight * ratio)
-      const id = `img-${Date.now()}`
-      addLayer({
-        id,
-        name: file.name.replace(/\.[^/.]+$/, '').slice(0, 20) || 'Image',
-        type: 'image',
-        visible: true,
-        locked: false,
-        opacity: 1,
-        x: Math.round((canvasWidth - w) / 2),
-        y: Math.round((canvasHeight - h) / 2),
-        width: w,
-        height: h,
-        rotation: 0,
-        imageData: url,
-      })
-      setSelectedLayerId(id)
+    const reader = new FileReader()
+    reader.onloadend = () => {
+      const dataUrl = reader.result as string
+      const img = new window.Image()
+      img.onload = () => {
+        const maxW = canvasWidth * 0.6
+        const maxH = canvasHeight * 0.6
+        const ratio = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight)
+        const w = Math.round(img.naturalWidth * ratio)
+        const h = Math.round(img.naturalHeight * ratio)
+        const id = `img-${Date.now()}`
+        addLayer({
+          id,
+          name: file.name.replace(/\.[^/.]+$/, '').slice(0, 20) || 'Image',
+          type: 'image',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          x: Math.round((canvasWidth - w) / 2),
+          y: Math.round((canvasHeight - h) / 2),
+          width: w,
+          height: h,
+          rotation: 0,
+          imageData: dataUrl,
+        })
+        setSelectedLayerId(id)
+      }
+      img.src = dataUrl
     }
-    img.src = url
+    reader.readAsDataURL(file)
     e.target.value = ''
   }
 
-  const reversedLayers = [...layers].reverse()
-
   return (
     <div
+      onClick={() => setCtxMenu(null)}
       className={`flex flex-col h-full border-r ${
         darkMode ? 'bg-zinc-900 border-zinc-800 text-zinc-100' : 'bg-white border-neutral-200 text-black'
       }`}
@@ -416,38 +209,110 @@ export default function LayersPanel() {
         </div>
       </div>
 
-      {/* Layer list */}
-      <div className="flex-1 overflow-y-auto">
-        {reversedLayers.length === 0 ? (
+      {/* Search & Filter */}
+      <div className={`px-2 py-1.5 border-b space-y-1.5 ${darkMode ? 'border-zinc-800' : 'border-neutral-100'}`}>
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg border border-zinc-300/40 bg-zinc-500/5">
+          <Search className="w-3 h-3 text-zinc-400 shrink-0" />
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter layers…"
+            className="w-full text-xs bg-transparent outline-none"
+          />
+          {searchQuery && (
+            <button onClick={() => setSearchQuery('')} className="text-zinc-400 hover:text-black">
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+        <div className="flex gap-1 overflow-x-auto pb-0.5">
+          {(['all', 'image', 'text', 'shape', 'svg', 'group'] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => setTypeFilter(t)}
+              className={`px-1.5 py-0.5 rounded text-[10px] capitalize shrink-0 ${
+                typeFilter === t
+                  ? 'bg-violet-600 text-white font-semibold'
+                  : 'bg-zinc-500/10 text-zinc-500 hover:text-black'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Bulk Align/Distribute bar when multi-selected */}
+      {selectedLayerIds.length >= 2 && (
+        <div className="px-2 py-1.5 border-b border-zinc-200/20 flex items-center justify-between gap-1 text-[10px]">
+          <span className="text-violet-500 font-semibold">{selectedLayerIds.length} selected</span>
+          <div className="flex gap-1">
+            <button onClick={() => alignSelectedLayers('left')} className="px-1.5 py-0.5 rounded border border-zinc-300/40">L</button>
+            <button onClick={() => alignSelectedLayers('center')} className="px-1.5 py-0.5 rounded border border-zinc-300/40">C</button>
+            <button onClick={() => alignSelectedLayers('right')} className="px-1.5 py-0.5 rounded border border-zinc-300/40">R</button>
+            {selectedLayerIds.length >= 3 && (
+              <button onClick={() => distributeSelectedLayers('horizontal')} className="px-1.5 py-0.5 rounded border border-zinc-300/40">Dist</button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Layer list (virtualized for > 100 layers) */}
+      <div
+        ref={listRef}
+        onScroll={(e) => {
+          if (useVirtual) setScrollTop((e.target as HTMLDivElement).scrollTop)
+        }}
+        className="flex-1 overflow-y-auto relative"
+      >
+        {visibleRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center p-6">
             <div className="w-10 h-10 rounded-xl bg-zinc-100 flex items-center justify-center mb-3">
               <Image className="w-5 h-5 text-zinc-400" />
             </div>
-            <p className="text-xs text-zinc-400">No layers yet.</p>
-            <p className="text-xs text-zinc-400">Upload an image or pick a template.</p>
+            <p className="text-xs text-zinc-400">
+              {layers.length === 0 ? 'No layers yet.' : 'No matching layers.'}
+            </p>
           </div>
         ) : (
-          reversedLayers.map((layer, reversedIndex) => {
-            const originalIndex = layers.length - 1 - reversedIndex
-            return (
-              <LayerRow
-                key={layer.id}
-                layer={layer}
-                index={originalIndex}
-                isSelected={selectedLayerIds.includes(layer.id)}
-                onDragStartRow={(idx) => setDragIndex(idx)}
-                onDropRow={(targetIdx, draggedIdx) => {
-                  const fromIdx = draggedIdx ?? dragIndex
-                  if (fromIdx !== null && fromIdx !== targetIdx) {
-                    reorderLayers(fromIdx, targetIdx)
-                  }
-                  setDragIndex(null)
-                }}
-              />
-            )
-          })
+          <div style={useVirtual ? { height: visibleRows.length * ROW_HEIGHT, position: 'relative' } : undefined}>
+            <div style={useVirtual ? { transform: `translateY(${startIdx * ROW_HEIGHT}px)` } : undefined}>
+              {renderedRows.map(({ layer, originalIndex }) => (
+                <LayerRow
+                  key={layer.id}
+                  layer={layer}
+                  index={originalIndex}
+                  isSelected={selectedLayerIds.includes(layer.id)}
+                  isSoloed={soloLayerId === layer.id}
+                  darkMode={darkMode}
+                  rowRef={(el) => {
+                    if (el) rowRefs.current.set(layer.id, el)
+                    else rowRefs.current.delete(layer.id)
+                  }}
+                  onDragStartRow={(idx) => setDragIndex(idx)}
+                  onDropRow={(targetIdx, draggedIdx) => {
+                    const fromIdx = draggedIdx ?? dragIndex
+                    if (fromIdx !== null && fromIdx !== targetIdx) {
+                      reorderLayers(fromIdx, targetIdx)
+                    }
+                    setDragIndex(null)
+                  }}
+                  onContextMenu={(e, id) => setCtxMenu({ x: e.clientX, y: e.clientY, layerId: id })}
+                />
+              ))}
+            </div>
+          </div>
         )}
       </div>
+
+      {ctxMenu && (
+        <LayerContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          layerId={ctxMenu.layerId}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   )
 }

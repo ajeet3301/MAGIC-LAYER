@@ -595,6 +595,8 @@ export default function CanvasEditor({
 }: CanvasEditorProps) {
   const {
     layers,
+    soloLayerId,
+    hoveredLayerId,
     selectedLayerIds,
     setSelectedLayerId,
     setSelectedLayerIds,
@@ -992,8 +994,16 @@ export default function CanvasEditor({
 
               {layers.map((layer) => {
                 if (!layer.visible) return null
+                if (
+                  soloLayerId &&
+                  layer.id !== soloLayerId &&
+                  layer.parentId !== soloLayerId &&
+                  layer.groupId !== soloLayerId
+                ) {
+                  return null
+                }
                 const onSelect = (e: any) => {
-                  if (magicSelectMode || eraserMode) return
+                  if (magicSelectMode || eraserMode || layer.locked || !layer.visible) return
                   if (e?.evt?.shiftKey) {
                     toggleSelectLayer(layer.id)
                   } else {
@@ -1153,6 +1163,25 @@ export default function CanvasEditor({
                   strokeWidth={1 / scale}
                 />
               )}
+
+              {hoveredLayerId &&
+                (() => {
+                  const hl = layers.find((l) => l.id === hoveredLayerId)
+                  if (!hl || !hl.visible) return null
+                  return (
+                    <Rect
+                      x={hl.x}
+                      y={hl.y}
+                      width={hl.width}
+                      height={hl.height}
+                      rotation={hl.rotation}
+                      stroke="#3b82f6"
+                      strokeWidth={1.5 / scale}
+                      dash={[5 / scale, 3 / scale]}
+                      fill="rgba(59, 130, 246, 0.06)"
+                    />
+                  )
+                })()}
 
               {eraserPoints && eraserPoints.length >= 2 && (
                 <Line
