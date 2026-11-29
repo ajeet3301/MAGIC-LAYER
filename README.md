@@ -39,6 +39,14 @@ cp .env.example .env   # optional — works out-of-the-box without keys!
 npm run dev
 ```
 
+### Google Colab (Qwen-Image-Layered GPU)
+
+Run `Qwen/Qwen-Image-Layered` on Google Colab GPU to decompose images into RGBA layers:
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ajeet3301/MAGIC-LAYER/blob/main/colab/Qwen_Image_Layered_Magic_Layer.ipynb)
+
+Notebook path: [colab/Qwen_Image_Layered_Magic_Layer.ipynb](colab/Qwen_Image_Layered_Magic_Layer.ipynb)
+
 Build for production:
 
 ```bash
