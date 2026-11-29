@@ -10,6 +10,7 @@ import { useEditorStore } from '../store/editorStore'
 export default function MagicLayersPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [fileName, setFileName] = useState('')
+  const [colabUrl, setColabUrl] = useState(() => localStorage.getItem('ml_colab_url') ?? '')
   const navigate = useNavigate()
 
   const { segmentImage } = useSegmentation()
@@ -40,13 +41,14 @@ export default function MagicLayersPage() {
     const blob = await response.blob()
     const file = new File([blob], fileName || 'image.png', { type: blob.type })
 
-    const success = await segmentImage(file)
+    localStorage.setItem('ml_colab_url', colabUrl.trim())
+    const success = await segmentImage(file, colabUrl)
     if (success) {
       setTimeout(() => {
         navigate('/editor')
       }, 800)
     }
-  }, [previewUrl, fileName, segmentImage, navigate])
+  }, [previewUrl, fileName, colabUrl, segmentImage, navigate])
 
   const isProcessing =
     processing.status === 'processing' || processing.status === 'loading-model'
@@ -90,7 +92,16 @@ export default function MagicLayersPage() {
                 </div>
 
                 <div className="px-5 py-3.5 border-t border-neutral-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <div className="text-xs text-neutral-500 truncate max-w-xs">{fileName}</div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                    <div className="text-xs text-neutral-500 truncate max-w-xs">{fileName}</div>
+                    <input
+                      type="url"
+                      value={colabUrl}
+                      onChange={(e) => setColabUrl(e.target.value)}
+                      placeholder="Optional Colab https://...trycloudflare.com"
+                      className="text-xs px-2.5 py-1 rounded-md border border-neutral-200 w-full sm:w-64 outline-none focus:border-black"
+                    />
+                  </div>
                   <div className="flex items-center gap-3">
                     <label
                       htmlFor="ml-new-file"

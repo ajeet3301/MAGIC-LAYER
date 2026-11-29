@@ -578,7 +578,7 @@ export function useSegmentation() {
   const abortRef = useRef(false)
 
   const segmentImage = useCallback(
-    async (file: File): Promise<boolean> => {
+    async (file: File, colabUrl?: string): Promise<boolean> => {
       abortRef.current = false
 
       try {
@@ -603,6 +603,60 @@ export function useSegmentation() {
         const width = img.naturalWidth
         const height = img.naturalHeight
         setCanvasSize(width, height)
+
+        // Optional: Use user's live Colab Cloudflare Tunnel URL (Qwen-Image-Layered GPU) if provided
+        const cleanColabUrl = colabUrl?.trim().replace(/\/+$/, '')
+        if (cleanColabUrl) {
+          try {
+            setProcessing({
+              status: 'processing',
+              message: 'Magic happening…',
+              percentage: 45,
+            })
+            const form = new FormData()
+            form.append('file', file)
+            form.append('layers', '4')
+            form.append('resolution', '640')
+            const resp = await fetch(`${cleanColabUrl}/api/decompose`, {
+              method: 'POST',
+              body: form,
+            })
+            if (resp.ok) {
+              const payload = (await resp.json()) as {
+                layers: Array<{ name: string; width: number; height: number; dataUrl: string }>
+              }
+              if (Array.isArray(payload.layers) && payload.layers.length > 0) {
+                const qwenLayers: LayerItem[] = payload.layers.map((l, idx) => ({
+                  id: generateId(idx === 0 ? 'bg' : 'qwen'),
+                  name: l.name || (idx === 0 ? 'Background' : `Layer ${idx}`),
+                  type: idx === 0 ? 'background' : 'image',
+                  visible: true,
+                  locked: idx === 0,
+                  opacity: 1,
+                  x: 0,
+                  y: 0,
+                  width,
+                  height,
+                  rotation: 0,
+                  imageData: l.dataUrl,
+                  source: idx === 0 ? 'background' : 'sam',
+                  confidence: 0.98,
+                }))
+                pushHistory()
+                setLayers(qwenLayers)
+                if (qwenLayers[1]) setSelectedLayerId(qwenLayers[1].id)
+                setProcessing({
+                  status: 'done',
+                  message: `Separated ${qwenLayers.length} Qwen layers!`,
+                  percentage: 100,
+                })
+                return true
+              }
+            }
+          } catch (colabErr) {
+            console.warn('Colab Cloudflare tunnel unavailable, falling back to local:', colabErr)
+          }
+        }
 
         const origCanvas = document.createElement('canvas')
         origCanvas.width = width
