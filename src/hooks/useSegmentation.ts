@@ -14,6 +14,7 @@ import {
   rasterizeLayersForFidelity,
 } from '../utils/fidelity'
 import { extractTextRasterDataUrl, verifyTextCandidate } from '../utils/textVerify'
+import { classifyLayerSemantic } from '../utils/semanticName'
 import type { LayerItem } from '../types'
 
 function generateId(prefix = 'layer') {
@@ -708,7 +709,12 @@ export function useSegmentation() {
         const rasterTextLayers: LayerItem[] = []
         try {
           const { createWorker } = await import('tesseract.js')
-          const worker = await createWorker('eng', 1)
+          let worker: Awaited<ReturnType<typeof createWorker>>
+          try {
+            worker = await createWorker('eng+hin', 1)
+          } catch {
+            worker = await createWorker('eng', 1)
+          }
           const { data } = await worker.recognize(imageUrl, {}, { blocks: true })
           await worker.terminate()
 
@@ -866,6 +872,20 @@ export function useSegmentation() {
           ...rasterTextLayers,
           ...textLayers,
         ]
+
+        // Step 5B: Semantic CLIP naming for top object layers (lazy-loaded, non-blocking fallback)
+        for (let i = 0; i < Math.min(8, objectLayers.length); i++) {
+          if (abortRef.current) break
+          const layer = objectLayers[i]
+          if (layer.imageData) {
+            const sem = await classifyLayerSemantic(layer.imageData, layer.name)
+            objectLayers[i] = {
+              ...layer,
+              name: sem.name !== layer.name ? `${sem.name} ${i + 1}` : layer.name,
+              confidence: sem.confidence ?? layer.confidence,
+            }
+          }
+        }
 
         // Step 6: Partition & Fidelity Verification + Residual Safety Net
         try {

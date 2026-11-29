@@ -268,9 +268,44 @@ export function inpaintBackground(
   return out
 }
 
+const LAMA_MODEL_URLS = [
+  '/models/lama_fp32.onnx',
+  'https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx',
+]
+
+let cachedLamaSession: any = null
+let lamaAttempted = false
+
+async function getLamaSession(): Promise<any | null> {
+  if (cachedLamaSession) return cachedLamaSession
+  if (lamaAttempted || typeof window === 'undefined') return null
+  lamaAttempted = true
+
+  try {
+    // @ts-expect-error onnxruntime-web package.json exports omit types in strict TS
+    const ort = await import('onnxruntime-web')
+    for (const url of LAMA_MODEL_URLS) {
+      try {
+        const res = await fetch(url)
+        if (!res.ok) continue
+        const buf = await res.arrayBuffer()
+        cachedLamaSession = await ort.InferenceSession.create(buf, {
+          executionProviders: ['wasm'],
+        })
+        return cachedLamaSession
+      } catch {
+        // Try next URL
+      }
+    }
+  } catch {
+    // onnxruntime-web unavailable
+  }
+  return null
+}
+
 /**
- * Attempt LaMa ONNX / HuggingFace inpainting on the 2-3px dilated mask,
- * falling back to clean diffusion inpainting (no fake grain) with a warning.
+ * Attempt in-browser LaMa ONNX inpainting (512x512) or HuggingFace Inference API
+ * on the 2-3px dilated mask, falling back to clean diffusion inpainting (no fake grain).
  */
 export async function inpaintWithLaMaOrFallback(
   origData: Uint8ClampedArray,
@@ -279,6 +314,88 @@ export async function inpaintWithLaMaOrFallback(
   height: number
 ): Promise<{ imageData: ImageData; usedFallback: boolean; warning?: string }> {
   const dilated = dilateMask(mask, width, height, 2)
+
+  // 1. Try local/cached in-browser LaMa ONNX model via onnxruntime-web
+  const session = await getLamaSession()
+  if (session && typeof document !== 'undefined') {
+    try {
+      // @ts-expect-error onnxruntime-web package.json exports omit types in strict TS
+      const ort = await import('onnxruntime-web')
+      const S = 512
+      const imgCanvas = document.createElement('canvas')
+      imgCanvas.width = S
+      imgCanvas.height = S
+      const iCtx = imgCanvas.getContext('2d')!
+      const fullCanvas = document.createElement('canvas')
+      fullCanvas.width = width
+      fullCanvas.height = height
+      fullCanvas.getContext('2d')!.putImageData(
+        new ImageData(new Uint8ClampedArray(origData), width, height),
+        0,
+        0
+      )
+      iCtx.drawImage(fullCanvas, 0, 0, S, S)
+      const sData = iCtx.getImageData(0, 0, S, S).data
+
+      const imgTensorData = new Float32Array(3 * S * S)
+      const maskTensorData = new Float32Array(S * S)
+
+      for (let y = 0; y < S; y++) {
+        const oy = Math.min(height - 1, Math.floor((y / S) * height))
+        for (let x = 0; x < S; x++) {
+          const ox = Math.min(width - 1, Math.floor((x / S) * width))
+          const p = (y * S + x) * 4
+          const idx = y * S + x
+          imgTensorData[idx] = sData[p] / 255
+          imgTensorData[S * S + idx] = sData[p + 1] / 255
+          imgTensorData[2 * S * S + idx] = sData[p + 2] / 255
+          maskTensorData[idx] = dilated[oy * width + ox] === 1 ? 1 : 0
+        }
+      }
+
+      const feeds: Record<string, any> = {
+        image: new ort.Tensor('float32', imgTensorData, [1, 3, S, S]),
+        mask: new ort.Tensor('float32', maskTensorData, [1, 1, S, S]),
+      }
+      const outMap = await session.run(feeds)
+      const outTensor = outMap.output ?? Object.values(outMap)[0]
+      const outArr = outTensor.data as Float32Array
+
+      const resCanvas = document.createElement('canvas')
+      resCanvas.width = S
+      resCanvas.height = S
+      const rCtx = resCanvas.getContext('2d')!
+      const rImg = rCtx.createImageData(S, S)
+      for (let i = 0; i < S * S; i++) {
+        rImg.data[i * 4] = Math.max(0, Math.min(255, Math.round(outArr[i])))
+        rImg.data[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(outArr[S * S + i])))
+        rImg.data[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(outArr[2 * S * S + i])))
+        rImg.data[i * 4 + 3] = 255
+      }
+      rCtx.putImageData(rImg, 0, 0)
+
+      const upCanvas = document.createElement('canvas')
+      upCanvas.width = width
+      upCanvas.height = height
+      const upCtx = upCanvas.getContext('2d')!
+      upCtx.drawImage(resCanvas, 0, 0, width, height)
+      const finalImg = upCtx.getImageData(0, 0, width, height)
+
+      // Partition guarantee: keep all unmasked pixels 100% original
+      for (let i = 0; i < width * height; i++) {
+        if (dilated[i] === 0) {
+          finalImg.data[i * 4] = origData[i * 4]
+          finalImg.data[i * 4 + 1] = origData[i * 4 + 1]
+          finalImg.data[i * 4 + 2] = origData[i * 4 + 2]
+          finalImg.data[i * 4 + 3] = 255
+        }
+      }
+      return { imageData: finalImg, usedFallback: false }
+    } catch {
+      // Fall through to HF or local diffusion
+    }
+  }
+
   const hfToken = typeof import.meta !== 'undefined' ? (import.meta as any).env?.VITE_HF_TOKEN : undefined
 
   if (hfToken && typeof document !== 'undefined') {

@@ -25,23 +25,28 @@ export function useOCR() {
 
         const { createWorker } = await import('tesseract.js')
 
-        const worker = await createWorker('eng', 1, {
-          logger: (m: { status: string; progress: number }) => {
-            if (m.status === 'recognizing text') {
-              setProcessing({
-                status: 'processing',
-                message: 'Magic doing…',
-                percentage: Math.round(10 + m.progress * 85),
-              })
-            } else if (m.status.includes('loading')) {
-              setProcessing({
-                status: 'loading-model',
-                message: 'Magic start…',
-                percentage: Math.round(m.progress * 10),
-              })
-            }
-          },
-        })
+        const logger = (m: { status: string; progress: number }) => {
+          if (m.status === 'recognizing text') {
+            setProcessing({
+              status: 'processing',
+              message: 'Magic doing…',
+              percentage: Math.round(10 + m.progress * 85),
+            })
+          } else if (m.status.includes('loading')) {
+            setProcessing({
+              status: 'loading-model',
+              message: 'Magic start…',
+              percentage: Math.round(m.progress * 10),
+            })
+          }
+        }
+
+        let worker: Awaited<ReturnType<typeof createWorker>>
+        try {
+          worker = await createWorker('eng+hin', 1, { logger })
+        } catch {
+          worker = await createWorker('eng', 1, { logger })
+        }
 
         const { data } = await worker.recognize(imageUrl, {}, { blocks: true })
         await worker.terminate()
