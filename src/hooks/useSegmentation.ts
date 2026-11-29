@@ -1,6 +1,19 @@
 import { useCallback, useRef } from 'react'
 import { useEditorStore } from '../store/editorStore'
-import { decontaminateEdges, dilateMask, inpaintBackground } from '../utils/inpaint'
+import { decontaminateEdges, dilateMask, inpaintWithLaMaOrFallback } from '../utils/inpaint'
+import {
+  applyNmsToMasks,
+  extractSoftComponents,
+  orderMasksByOcclusion,
+  type CandidateMask,
+} from '../utils/masking'
+import {
+  buildResidualRaster,
+  compositeRasterLayers,
+  computeFidelity,
+  rasterizeLayersForFidelity,
+} from '../utils/fidelity'
+import { extractTextRasterDataUrl, verifyTextCandidate } from '../utils/textVerify'
 import type { LayerItem } from '../types'
 
 function generateId(prefix = 'layer') {
@@ -17,115 +30,46 @@ interface ComponentBox {
 }
 
 /**
- * Refine raw ISNet alpha to eliminate faint background ghosts while keeping smooth anti-aliased edges.
+ * Preserve soft alpha (never zero out soft paint splashes / glows >= 2).
  */
 function refineAlpha(rawAlpha: number): number {
-  if (rawAlpha < 24) return 0
-  if (rawAlpha >= 230) return 255
-  const t = (rawAlpha - 24) / (230 - 24)
-  // Smoothstep curve tightens hazy edges without harsh stair-stepping
-  const smooth = t * t * (3 - 2 * t)
-  return Math.round(smooth * 255)
+  return rawAlpha < 2 ? 0 : rawAlpha
 }
 
-function extractForegroundObjects(
+function extractForegroundCandidates(
   fgData: Uint8ClampedArray,
+  width: number,
+  height: number
+): CandidateMask[] {
+  const alphaBuffer = new Uint8Array(width * height)
+  for (let i = 0; i < width * height; i++) {
+    alphaBuffer[i] = refineAlpha(fgData[i * 4 + 3])
+  }
+  // Full-resolution soft-alpha component extraction down to 0.02% of image area
+  return extractSoftComponents(alphaBuffer, width, height, 2, 0.0002)
+}
+
+function candidateMasksToLayers(
+  masks: CandidateMask[],
   origData: Uint8ClampedArray,
+  isnetAlpha: Uint8ClampedArray | null,
   width: number,
   height: number
 ): { layers: LayerItem[]; mask: Uint8Array } {
-  const gridMax = 380
-  const scale = Math.min(1, gridMax / Math.max(width, height))
-  const gw = Math.max(16, Math.round(width * scale))
-  const gh = Math.max(16, Math.round(height * scale))
-
-  // Core foreground mask (high confidence pixels only)
-  const binary = new Uint8Array(gw * gh)
-  for (let gy = 0; gy < gh; gy++) {
-    const oy = Math.min(height - 1, Math.floor((gy / gh) * height))
-    for (let gx = 0; gx < gw; gx++) {
-      const ox = Math.min(width - 1, Math.floor((gx / gw) * width))
-      if (fgData[(oy * width + ox) * 4 + 3] >= 90) {
-        binary[gy * gw + gx] = 1
-      }
-    }
-  }
-
-  // Slight bridge (1px) to keep closely connected body/object parts together
-  const bridged = dilateMask(binary, gw, gh, 1)
-  const labels = new Int32Array(gw * gh)
-  const components: ComponentBox[] = []
-  let currentLabel = 0
-
-  const queueX = new Int32Array(gw * gh)
-  const queueY = new Int32Array(gw * gh)
-
-  for (let y = 0; y < gh; y++) {
-    for (let x = 0; x < gw; x++) {
-      const idx = y * gw + x
-      if (bridged[idx] === 1 && labels[idx] === 0) {
-        currentLabel++
-        let head = 0
-        let tail = 0
-        queueX[tail] = x
-        queueY[tail] = y
-        tail++
-        labels[idx] = currentLabel
-
-        let minX = x, minY = y, maxX = x, maxY = y, area = 0
-
-        while (head < tail) {
-          const cx = queueX[head]
-          const cy = queueY[head]
-          head++
-          if (binary[cy * gw + cx] === 1) area++
-          if (cx < minX) minX = cx
-          if (cy < minY) minY = cy
-          if (cx > maxX) maxX = cx
-          if (cy > maxY) maxY = cy
-
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (dx === 0 && dy === 0) continue
-              const nx = cx + dx
-              const ny = cy + dy
-              if (nx >= 0 && nx < gw && ny >= 0 && ny < gh) {
-                const nIdx = ny * gw + nx
-                if (bridged[nIdx] === 1 && labels[nIdx] === 0) {
-                  labels[nIdx] = currentLabel
-                  queueX[tail] = nx
-                  queueY[tail] = ny
-                  tail++
-                }
-              }
-            }
-          }
-        }
-
-        // Ignore tiny noise specks (< 0.8% of image area)
-        if (area >= gw * gh * 0.008) {
-          components.push({ id: currentLabel, minX, minY, maxX, maxY, area })
-        }
-      }
-    }
-  }
-
-  components.sort((a, b) => a.minX - b.minX)
-
+  const ordered = orderMasksByOcclusion(applyNmsToMasks(masks, 0.85))
   const layers: LayerItem[] = []
-  const mask = new Uint8Array(width * height)
-  const pad = Math.max(4, Math.round(6 / scale))
+  const combinedMask = new Uint8Array(width * height)
+  const pad = 2
 
-  for (let i = 0; i < components.length; i++) {
-    const comp = components[i]
-    const x0 = Math.max(0, Math.floor((comp.minX / gw) * width) - pad)
-    const y0 = Math.max(0, Math.floor((comp.minY / gh) * height) - pad)
-    const x1 = Math.min(width - 1, Math.ceil(((comp.maxX + 1) / gw) * width) + pad)
-    const y1 = Math.min(height - 1, Math.ceil(((comp.maxY + 1) / gh) * height) + pad)
-
+  for (let i = 0; i < ordered.length; i++) {
+    const comp = ordered[i]
+    const x0 = Math.max(0, comp.minX - pad)
+    const y0 = Math.max(0, comp.minY - pad)
+    const x1 = Math.min(width - 1, comp.maxX + pad)
+    const y1 = Math.min(height - 1, comp.maxY + pad)
     const bw = x1 - x0 + 1
     const bh = y1 - y0 + 1
-    if (bw < 16 || bh < 16) continue
+    if (bw < 4 || bh < 4) continue
 
     const cropCanvas = document.createElement('canvas')
     cropCanvas.width = bw
@@ -137,51 +81,38 @@ function extractForegroundObjects(
     let hasVisiblePixels = false
     for (let y = 0; y < bh; y++) {
       const oy = y0 + y
-      const gy = Math.min(gh - 1, Math.floor((oy / height) * gh))
       for (let x = 0; x < bw; x++) {
         const ox = x0 + x
-        const gx = Math.min(gw - 1, Math.floor((ox / width) * gw))
+        const oi = oy * width + ox
+        let alpha = comp.mask[oi]
+        if (alpha <= 0) continue
 
-        // Check 3x3 neighborhood on grid so anti-aliased fringe around core mask is included
-        let belongs = labels[gy * gw + gx] === comp.id
-        if (!belongs) {
-          for (let dy = -1; dy <= 1 && !belongs; dy++) {
-            const ngy = gy + dy
-            if (ngy < 0 || ngy >= gh) continue
-            for (let dx = -1; dx <= 1; dx++) {
-              const ngx = gx + dx
-              if (ngx >= 0 && ngx < gw && labels[ngy * gw + ngx] === comp.id) {
-                belongs = true
-                break
-              }
-            }
+        // Blend SAM boundary with ISNet soft alpha matte if available
+        if (comp.source === 'sam' && isnetAlpha) {
+          const matte = isnetAlpha[oi * 4 + 3]
+          if (matte > 0 && matte < 250) {
+            alpha = Math.max(alpha > 128 ? matte : alpha, 16)
           }
         }
 
-        if (!belongs) continue
-
-        const srcIdx = (oy * width + ox) * 4
-        const alpha = refineAlpha(fgData[srcIdx + 3])
-        if (alpha > 12) {
-          const dstIdx = (y * bw + x) * 4
-          out[dstIdx] = origData[srcIdx]
-          out[dstIdx + 1] = origData[srcIdx + 1]
-          out[dstIdx + 2] = origData[srcIdx + 2]
-          out[dstIdx + 3] = alpha
-          hasVisiblePixels = true
-          if (alpha >= 48) {
-            mask[oy * width + ox] = 1
-          }
-        }
+        const srcIdx = oi * 4
+        const dstIdx = (y * bw + x) * 4
+        out[dstIdx] = origData[srcIdx]
+        out[dstIdx + 1] = origData[srcIdx + 1]
+        out[dstIdx + 2] = origData[srcIdx + 2]
+        out[dstIdx + 3] = alpha
+        hasVisiblePixels = true
+        if (alpha >= 8) combinedMask[oi] = 1
       }
     }
 
     if (!hasVisiblePixels) continue
     cropCtx.putImageData(decontaminateEdges(cropImg), 0, 0)
 
+    const isSmall = comp.area < width * height * 0.008
     layers.push({
-      id: generateId('obj'),
-      name: components.length === 1 ? 'Subject' : `Object ${i + 1}`,
+      id: generateId(comp.source),
+      name: isSmall ? `Ornament ${i + 1}` : ordered.length === 1 ? 'Subject' : `Subject ${i + 1}`,
       type: 'image',
       visible: true,
       locked: false,
@@ -192,10 +123,12 @@ function extractForegroundObjects(
       height: bh,
       rotation: 0,
       imageData: cropCanvas.toDataURL('image/png'),
+      source: comp.source,
+      confidence: +comp.confidence.toFixed(2),
     })
   }
 
-  return { layers, mask }
+  return { layers, mask: combinedMask }
 }
 
 /**
@@ -632,8 +565,15 @@ async function extractSAMObjects(
 }
 
 export function useSegmentation() {
-  const { setProcessing, setLayers, setSelectedLayerId, setCanvasSize, setOriginalImageUrl, pushHistory } =
-    useEditorStore()
+  const {
+    setProcessing,
+    setLayers,
+    setSelectedLayerId,
+    setCanvasSize,
+    setOriginalImageUrl,
+    setFidelityReport,
+    pushHistory,
+  } = useEditorStore()
   const abortRef = useRef(false)
 
   const segmentImage = useCallback(
@@ -718,21 +658,19 @@ export function useSegmentation() {
           percentage: 62,
         })
 
-        let objectLayers: LayerItem[] = []
-        let combinedMask: Uint8Array = new Uint8Array(width * height)
-
+        let candidateMasks: CandidateMask[] = []
         if (fgData) {
-          const extracted = extractForegroundObjects(fgData, origData, width, height)
-          objectLayers = extracted.layers
-          combinedMask = extracted.mask
+          candidateMasks = extractForegroundCandidates(fgData, width, height)
         }
 
-        // Step 2B: Always run multi-object SAM discovery to separate all distinct objects into individual layers
+        // Step 2B: Multi-object SAM discovery merged with ISNet via NMS + occlusion z-order
         setProcessing({
           status: 'processing',
           message: 'Magic happening…',
           percentage: 68,
         })
+        let samLayers: LayerItem[] = []
+        let samMask: Uint8Array = new Uint8Array(width * height)
         try {
           const samResult = await extractSAMObjects(
             imageUrl,
@@ -742,13 +680,17 @@ export function useSegmentation() {
             height,
             abortRef
           )
-          if (samResult.layers.length >= objectLayers.length) {
-            objectLayers = samResult.layers
-            combinedMask = samResult.mask
-          }
+          samLayers = samResult.layers.map((l) => ({ ...l, source: 'sam' as const }))
+          samMask = samResult.mask
         } catch (samErr) {
           console.warn('Multi-object SAM discovery skipped:', samErr)
         }
+
+        const isnetResult = candidateMasksToLayers(candidateMasks, origData, fgData, width, height)
+        let objectLayers: LayerItem[] =
+          samLayers.length >= isnetResult.layers.length ? samLayers : isnetResult.layers
+        let combinedMask: Uint8Array =
+          samLayers.length >= isnetResult.layers.length ? samMask : isnetResult.mask
 
         // Step 3: Residual graphic/shape element extraction (uniform-background badges/logos only)
         const residual = extractResidualElements(origData, combinedMask, width, height)
@@ -763,6 +705,7 @@ export function useSegmentation() {
         })
 
         const textLayers: LayerItem[] = []
+        const rasterTextLayers: LayerItem[] = []
         try {
           const { createWorker } = await import('tesseract.js')
           const worker = await createWorker('eng', 1)
@@ -775,46 +718,94 @@ export function useSegmentation() {
 
           for (const line of lines) {
             const cleanText = line.text.trim()
-            if (!cleanText || line.confidence < 72 || cleanText.length > 80) continue
+            // Lowered threshold (35) so stylized titles are detected, then verified below
+            if (!cleanText || line.confidence < 35 || cleanText.length > 80) continue
             if (!/[a-zA-Z0-9]{2,}/.test(cleanText)) continue
 
             const { x0, y0, x1, y1 } = line.bbox
             const boxW = Math.round(x1 - x0)
             const boxH = Math.round(y1 - y0)
-            if (boxW < 16 || boxH < 12) continue
+            if (boxW < 12 || boxH < 10) continue
             if (boxW > width * 0.85 && boxH > height * 0.5) continue
 
-            const { fill, isBold } = analyzeAndMaskText(
+            const verification = await verifyTextCandidate(
+              cleanText,
               origData,
-              combinedMask,
               width,
               height,
               x0,
               y0,
               x1,
-              y1
+              y1,
+              0.42
             )
 
-            textLayers.push({
-              id: generateId('text'),
-              name: `Text: "${cleanText.slice(0, 18)}${cleanText.length > 18 ? '…' : ''}"`,
-              type: 'text',
-              visible: true,
-              locked: false,
-              opacity: 1,
-              x: Math.round(x0),
-              y: Math.round(y0),
-              width: Math.max(20, boxW),
-              height: Math.max(16, boxH),
-              rotation: 0,
-              text: cleanText,
-              fontSize: Math.max(12, Math.round(boxH * 0.78)),
-              fontFamily: 'Inter, sans-serif',
-              fontWeight: isBold ? 'bold' : '400',
-              fill,
-              textAlign: 'left',
-              letterSpacing: 0,
-            })
+            // Mark glyph pixels in combinedMask for background reconstruction
+            const cx0 = Math.max(0, Math.floor(x0))
+            const cy0 = Math.max(0, Math.floor(y0))
+            for (let gy = 0; gy < boxH; gy++) {
+              for (let gx = 0; gx < boxW; gx++) {
+                if (verification.glyphMask[gy * boxW + gx] === 1) {
+                  const oy = cy0 + gy
+                  const ox = cx0 + gx
+                  if (oy < height && ox < width) combinedMask[oy * width + ox] = 1
+                }
+              }
+            }
+
+            if (verification.matched) {
+              textLayers.push({
+                id: generateId('text'),
+                name: `Text: "${cleanText.slice(0, 18)}${cleanText.length > 18 ? '…' : ''}"`,
+                type: 'text',
+                visible: true,
+                locked: false,
+                opacity: 1,
+                x: Math.round(x0),
+                y: Math.round(y0),
+                width: Math.max(20, boxW),
+                height: Math.max(16, boxH),
+                rotation: 0,
+                text: cleanText,
+                fontSize: Math.max(12, Math.round(boxH * 0.78)),
+                fontFamily: verification.bestFont,
+                fontWeight: verification.bestWeight,
+                fill: verification.inkColor,
+                textAlign: 'left',
+                letterSpacing: 0,
+                source: 'ocr',
+                confidence: +(line.confidence / 100).toFixed(2),
+                matchScore: verification.matchScore,
+              })
+            } else {
+              // Stylized / ornate script fallback: keep as clean raster layer
+              const rasterUrl = extractTextRasterDataUrl(
+                origData,
+                verification.glyphMask,
+                width,
+                x0,
+                y0,
+                boxW,
+                boxH
+              )
+              rasterTextLayers.push({
+                id: generateId('textimg'),
+                name: `Text (image): ${cleanText.slice(0, 20)}`,
+                type: 'image',
+                visible: true,
+                locked: false,
+                opacity: 1,
+                x: cx0,
+                y: cy0,
+                width: boxW,
+                height: boxH,
+                rotation: 0,
+                imageData: rasterUrl,
+                source: 'ocr',
+                confidence: +(line.confidence / 100).toFixed(2),
+                matchScore: verification.matchScore,
+              })
+            }
           }
         } catch (ocrErr) {
           console.warn('OCR step skipped:', ocrErr)
@@ -838,8 +829,14 @@ export function useSegmentation() {
         bgCanvas.height = height
         const bgCtx = bgCanvas.getContext('2d')!
 
-        if (hasMaskPixels && (objectLayers.length > 0 || elementLayers.length > 0 || textLayers.length > 0)) {
-          const inpainted = inpaintBackground(origData, dilatedMask, width, height)
+        if (hasMaskPixels && (objectLayers.length > 0 || elementLayers.length > 0 || textLayers.length > 0 || rasterTextLayers.length > 0)) {
+          const { imageData: inpainted, warning } = await inpaintWithLaMaOrFallback(
+            origData,
+            dilatedMask,
+            width,
+            height
+          )
+          if (warning) console.info(warning)
           bgCtx.putImageData(inpainted, 0, 0)
         } else {
           bgCtx.drawImage(origCanvas, 0, 0)
@@ -848,7 +845,7 @@ export function useSegmentation() {
         const backgroundLayer: LayerItem = {
           id: generateId('bg'),
           name: 'Background',
-          type: 'image',
+          type: 'background',
           visible: true,
           locked: true, // Lock background by default like Canva so objects are easy to drag
           opacity: 1,
@@ -858,14 +855,62 @@ export function useSegmentation() {
           height,
           rotation: 0,
           imageData: bgCanvas.toDataURL('image/png'),
+          source: 'background',
+          confidence: 1,
         }
 
-        const allLayers: LayerItem[] = [
+        let allLayers: LayerItem[] = [
           backgroundLayer,
           ...elementLayers,
           ...objectLayers,
+          ...rasterTextLayers,
           ...textLayers,
         ]
+
+        // Step 6: Partition & Fidelity Verification + Residual Safety Net
+        try {
+          const rasterLayers = await rasterizeLayersForFidelity(allLayers, width, height)
+          let comp = compositeRasterLayers(rasterLayers, width, height)
+          let report = computeFidelity(origData, comp, width, height)
+
+          if (!report.passed) {
+            const residual = buildResidualRaster(origData, comp, width, height, 4)
+            if (residual) {
+              const resCanvas = document.createElement('canvas')
+              resCanvas.width = residual.width
+              resCanvas.height = residual.height
+              const resCtx = resCanvas.getContext('2d')!
+              resCtx.putImageData(
+                new ImageData(new Uint8ClampedArray(residual.data), residual.width, residual.height),
+                0,
+                0
+              )
+              const residualLayer: LayerItem = {
+                id: generateId('residual'),
+                name: 'Residual (Preserved Detail)',
+                type: 'image',
+                visible: true,
+                locked: false,
+                opacity: 1,
+                x: residual.x,
+                y: residual.y,
+                width: residual.width,
+                height: residual.height,
+                rotation: 0,
+                imageData: resCanvas.toDataURL('image/png'),
+                source: 'residual',
+                confidence: 1,
+              }
+              allLayers = [backgroundLayer, ...elementLayers, ...objectLayers, residualLayer, ...textLayers]
+              const nextRasters = await rasterizeLayersForFidelity(allLayers, width, height)
+              comp = compositeRasterLayers(nextRasters, width, height)
+              report = computeFidelity(origData, comp, width, height)
+            }
+          }
+          setFidelityReport(report)
+        } catch (fidErr) {
+          console.warn('Fidelity check skipped:', fidErr)
+        }
 
         pushHistory()
         setLayers(allLayers)

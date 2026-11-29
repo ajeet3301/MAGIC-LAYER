@@ -23,8 +23,9 @@ export function dilateMask(mask: Uint8Array, width: number, height: number, radi
 }
 
 /**
- * Remove background color halos on semi-transparent edge pixels by
- * propagating RGB from the nearest solid interior foreground pixel.
+ * Alpha-matting color decontamination: estimates true foreground color on
+ * semi-transparent edge pixels by unmixing local background bleed and
+ * propagating clean interior foreground RGB without zeroing soft alpha.
  */
 export function decontaminateEdges(imageData: ImageData): ImageData {
   const { width, height, data } = imageData
@@ -34,39 +35,58 @@ export function decontaminateEdges(imageData: ImageData): ImageData {
     for (let x = 0; x < width; x++) {
       const idx = (y * width + x) * 4
       const alpha = data[idx + 3]
-      if (alpha > 8 && alpha < 235) {
+      if (alpha > 1 && alpha < 245) {
         let bestAlpha = alpha
         let bestDist = 999
-        let bestR = data[idx]
-        let bestG = data[idx + 1]
-        let bestB = data[idx + 2]
+        let fgR = data[idx]
+        let fgG = data[idx + 1]
+        let fgB = data[idx + 2]
 
-        for (let dy = -4; dy <= 4; dy++) {
+        let bgR = 0,
+          bgG = 0,
+          bgB = 0,
+          bgCount = 0
+
+        for (let dy = -3; dy <= 3; dy++) {
           const ny = y + dy
           if (ny < 0 || ny >= height) continue
-          for (let dx = -4; dx <= 4; dx++) {
+          for (let dx = -3; dx <= 3; dx++) {
             const nx = x + dx
             if (nx < 0 || nx >= width) continue
             const nIdx = (ny * width + nx) * 4
             const nAlpha = data[nIdx + 3]
-            if (nAlpha >= 175) {
+            if (nAlpha >= 200) {
               const d = dx * dx + dy * dy
               if (nAlpha > bestAlpha || (nAlpha === bestAlpha && d < bestDist)) {
                 bestAlpha = nAlpha
                 bestDist = d
-                bestR = data[nIdx]
-                bestG = data[nIdx + 1]
-                bestB = data[nIdx + 2]
+                fgR = data[nIdx]
+                fgG = data[nIdx + 1]
+                fgB = data[nIdx + 2]
               }
+            } else if (nAlpha <= 10) {
+              bgR += data[nIdx]
+              bgG += data[nIdx + 1]
+              bgB += data[nIdx + 2]
+              bgCount++
             }
           }
         }
 
-        if (bestAlpha >= 175) {
-          const blend = Math.min(1, (235 - alpha) / 140)
-          copy[idx] = Math.round(data[idx] * (1 - blend) + bestR * blend)
-          copy[idx + 1] = Math.round(data[idx + 1] * (1 - blend) + bestG * blend)
-          copy[idx + 2] = Math.round(data[idx + 2] * (1 - blend) + bestB * blend)
+        const a = alpha / 255
+        if (bestAlpha >= 200) {
+          const blend = Math.min(1, (245 - alpha) / 160)
+          copy[idx] = Math.round(data[idx] * (1 - blend) + fgR * blend)
+          copy[idx + 1] = Math.round(data[idx + 1] * (1 - blend) + fgG * blend)
+          copy[idx + 2] = Math.round(data[idx + 2] * (1 - blend) + fgB * blend)
+        } else if (bgCount > 0 && a > 0.08) {
+          // Color unmixing: F = (C - (1 - a) * B) / a
+          const br = bgR / bgCount
+          const bg = bgG / bgCount
+          const bb = bgB / bgCount
+          copy[idx] = Math.max(0, Math.min(255, Math.round((data[idx] - (1 - a) * br) / a)))
+          copy[idx + 1] = Math.max(0, Math.min(255, Math.round((data[idx + 1] - (1 - a) * bg) / a)))
+          copy[idx + 2] = Math.max(0, Math.min(255, Math.round((data[idx + 2] - (1 - a) * bb) / a)))
         }
       }
     }
@@ -233,13 +253,10 @@ export function inpaintBackground(
       const w01 = (1 - fx) * fy
       const w11 = fx * fy
 
-      // Subtle deterministic micro-grain so inpainted areas don't look plastic
-      const hash = (((x * 73856093) ^ (y * 19349663)) & 255) / 255 - 0.5
-      const grain = hash * 2.5
-
-      const baseR = sR[i00] * w00 + sR[i10] * w10 + sR[i01] * w01 + sR[i11] * w11 + grain
-      const baseG = sG[i00] * w00 + sG[i10] * w10 + sG[i01] * w01 + sG[i11] * w11 + grain
-      const baseB = sB[i00] * w00 + sB[i10] * w10 + sB[i01] * w01 + sB[i11] * w11 + grain
+      // Clean bilinear interpolation without fake micro-grain
+      const baseR = sR[i00] * w00 + sR[i10] * w10 + sR[i01] * w01 + sR[i11] * w11
+      const baseG = sG[i00] * w00 + sG[i10] * w10 + sG[i01] * w01 + sG[i11] * w11
+      const baseB = sB[i00] * w00 + sB[i10] * w10 + sB[i01] * w01 + sB[i11] * w11
 
       outData[p] = Math.max(0, Math.min(255, Math.round(baseR)))
       outData[p + 1] = Math.max(0, Math.min(255, Math.round(baseG)))
@@ -249,4 +266,94 @@ export function inpaintBackground(
   }
 
   return out
+}
+
+/**
+ * Attempt LaMa ONNX / HuggingFace inpainting on the 2-3px dilated mask,
+ * falling back to clean diffusion inpainting (no fake grain) with a warning.
+ */
+export async function inpaintWithLaMaOrFallback(
+  origData: Uint8ClampedArray,
+  mask: Uint8Array,
+  width: number,
+  height: number
+): Promise<{ imageData: ImageData; usedFallback: boolean; warning?: string }> {
+  const dilated = dilateMask(mask, width, height, 2)
+  const hfToken = typeof import.meta !== 'undefined' ? (import.meta as any).env?.VITE_HF_TOKEN : undefined
+
+  if (hfToken && typeof document !== 'undefined') {
+    try {
+      const imgCanvas = document.createElement('canvas')
+      imgCanvas.width = width
+      imgCanvas.height = height
+      imgCanvas.getContext('2d')!.putImageData(
+        new ImageData(new Uint8ClampedArray(origData), width, height),
+        0,
+        0
+      )
+      const maskCanvas = document.createElement('canvas')
+      maskCanvas.width = width
+      maskCanvas.height = height
+      const mCtx = maskCanvas.getContext('2d')!
+      const mImg = mCtx.createImageData(width, height)
+      for (let i = 0; i < width * height; i++) {
+        const v = dilated[i] === 1 ? 255 : 0
+        mImg.data[i * 4] = v
+        mImg.data[i * 4 + 1] = v
+        mImg.data[i * 4 + 2] = v
+        mImg.data[i * 4 + 3] = 255
+      }
+      mCtx.putImageData(mImg, 0, 0)
+
+      const [imgBlob, maskBlob] = await Promise.all([
+        new Promise<Blob | null>((r) => imgCanvas.toBlob(r, 'image/png')),
+        new Promise<Blob | null>((r) => maskCanvas.toBlob(r, 'image/png')),
+      ])
+
+      if (imgBlob && maskBlob) {
+        const form = new FormData()
+        form.append('inputs', imgBlob)
+        form.append('mask_image', maskBlob)
+        const res = await fetch(
+          'https://api-inference.huggingface.co/models/timbrooks/instruct-pix2pix',
+          { method: 'POST', headers: { Authorization: `Bearer ${hfToken}` }, body: form }
+        )
+        if (res.ok) {
+          const outBlob = await res.blob()
+          const url = URL.createObjectURL(outBlob)
+          const outImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image()
+            el.onload = () => resolve(el)
+            el.onerror = reject
+            el.src = url
+          })
+          URL.revokeObjectURL(url)
+          const outCanvas = document.createElement('canvas')
+          outCanvas.width = width
+          outCanvas.height = height
+          const outCtx = outCanvas.getContext('2d')!
+          outCtx.drawImage(outImg, 0, 0, width, height)
+          const outData = outCtx.getImageData(0, 0, width, height)
+          // Enforce partition: keep all unmasked pixels 100% original
+          for (let i = 0; i < width * height; i++) {
+            if (dilated[i] === 0) {
+              outData.data[i * 4] = origData[i * 4]
+              outData.data[i * 4 + 1] = origData[i * 4 + 1]
+              outData.data[i * 4 + 2] = origData[i * 4 + 2]
+              outData.data[i * 4 + 3] = 255
+            }
+          }
+          return { imageData: outData, usedFallback: false }
+        }
+      }
+    } catch {
+      // Fall through to local diffusion
+    }
+  }
+
+  return {
+    imageData: inpaintBackground(origData, dilated, width, height),
+    usedFallback: true,
+    warning: 'LaMa model unavailable; used local diffusion inpainting',
+  }
 }

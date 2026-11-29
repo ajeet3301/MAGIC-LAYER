@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { LAYER_SCHEMA_VERSION, type LayerItem, type EditorProject, type ProcessingProgress } from '../types'
+import type { FidelityReport } from '../utils/fidelity'
 import { saveProjectToIDB } from '../utils/storage'
 import { preloadProjectFonts } from '../utils/fonts'
 import {
@@ -103,6 +104,8 @@ interface EditorStore {
 
   originalImageUrl: string | null
   setOriginalImageUrl: (url: string | null) => void
+  fidelityReport: FidelityReport | null
+  setFidelityReport: (report: FidelityReport | null) => void
 
   loadEditorProject: (project: EditorProject) => Promise<void>
   reset: () => void
@@ -592,6 +595,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   originalImageUrl: null,
   setOriginalImageUrl: (url) => set({ originalImageUrl: url }),
+  fidelityReport: null,
+  setFidelityReport: (fidelityReport) => set({ fidelityReport }),
 
   loadEditorProject: async (project) => {
     const normalized = recomputeZIndices(project.layers)

@@ -79,6 +79,7 @@ export default function EditorPage() {
   const [magicSelectMode, setMagicSelectMode] = useState(false)
   const [eraserMode, setEraserMode] = useState(false)
   const [zoomMultiplier, setZoomMultiplier] = useState(1)
+  const [compareSlider, setCompareSlider] = useState<number | null>(null)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; layerId: string | null } | null>(null)
 
   const { extractAtPoint } = useSAM()
@@ -89,6 +90,8 @@ export default function EditorPage() {
     selectedLayerIds,
     canvasWidth,
     canvasHeight,
+    originalImageUrl,
+    fidelityReport,
     showGrid,
     setShowGrid,
     showRulers,
@@ -531,6 +534,27 @@ export default function EditorPage() {
 
         <div className="flex-1" />
 
+        {fidelityReport && (
+          <div
+            title={`Mean ΔE: ${fidelityReport.meanDeltaE} | Outliers >8/255: ${fidelityReport.outlierPct}%`}
+            className={`hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-semibold shrink-0 ${
+              fidelityReport.passed
+                ? 'bg-emerald-500/15 text-emerald-600'
+                : 'bg-amber-500/15 text-amber-600'
+            }`}
+          >
+            <span>Fidelity {fidelityReport.fidelityScore}%</span>
+            {originalImageUrl && (
+              <button
+                onClick={() => setCompareSlider((v) => (v === null ? 50 : null))}
+                className="underline ml-1"
+              >
+                {compareSlider !== null ? 'Exit Compare' : 'Compare'}
+              </button>
+            )}
+          </div>
+        )}
+
         <ToolbarButton icon={Save} label="Save" onClick={handleSaveJson} />
         <ToolbarButton icon={FolderOpen} label="Load" onClick={() => jsonInputRef.current?.click()} />
         <input
@@ -660,6 +684,28 @@ export default function EditorPage() {
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-pink-600 text-white text-xs font-medium shadow-md pointer-events-none">
               Magic Eraser: Paint over unwanted area to remove (Esc to cancel)
             </div>
+          )}
+          {compareSlider !== null && originalImageUrl && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-black/85 text-white px-4 py-2 rounded-full flex items-center gap-3 text-xs shadow-lg">
+              <span>Original Overlay</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={compareSlider}
+                onChange={(e) => setCompareSlider(Number(e.target.value))}
+                className="w-32 accent-violet-500"
+              />
+              <span>{compareSlider}%</span>
+            </div>
+          )}
+          {compareSlider !== null && originalImageUrl && (
+            <img
+              src={originalImageUrl}
+              alt="Original comparison"
+              style={{ opacity: compareSlider / 100 }}
+              className="pointer-events-none absolute inset-0 m-auto max-w-[90%] max-h-[90%] object-contain z-20"
+            />
           )}
           <CanvasEditor
             containerWidth={containerSize.width}

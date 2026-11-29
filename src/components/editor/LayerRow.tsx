@@ -270,10 +270,18 @@ export const LayerRow = React.memo(function LayerRow({
             </span>
           </div>
         )}
-        {!isRenaming && (layer.opacity < 1 || (layer.blendMode && layer.blendMode !== 'source-over')) && (
-          <div className="text-[10px] text-zinc-400 truncate">
-            {Math.round(layer.opacity * 100)}%
-            {layer.blendMode && layer.blendMode !== 'source-over' ? ` · ${layer.blendMode}` : ''}
+        {!isRenaming && (layer.opacity < 1 || (layer.blendMode && layer.blendMode !== 'source-over') || (layer.confidence !== undefined && layer.confidence < 0.7)) && (
+          <div className="flex items-center gap-1 text-[10px] text-zinc-400 truncate">
+            {layer.confidence !== undefined && layer.confidence < 0.7 && (
+              <span
+                title={`Low confidence (${Math.round(layer.confidence * 100)}%) — right-click to re-run`}
+                className="px-1 rounded bg-amber-500/20 text-amber-600 font-semibold"
+              >
+                {Math.round(layer.confidence * 100)}%
+              </span>
+            )}
+            {layer.opacity < 1 && <span>{Math.round(layer.opacity * 100)}%</span>}
+            {layer.blendMode && layer.blendMode !== 'source-over' && <span>· {layer.blendMode}</span>}
           </div>
         )}
       </div>

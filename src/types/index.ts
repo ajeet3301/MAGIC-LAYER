@@ -113,6 +113,11 @@ export interface LayerItem {
 
   // Group layers
   childrenIds?: string[]
+
+  // AI / Pipeline metadata
+  confidence?: number
+  source?: 'sam' | 'isnet' | 'ocr' | 'residual' | 'background'
+  matchScore?: number
 }
 
 export interface EditorProject {

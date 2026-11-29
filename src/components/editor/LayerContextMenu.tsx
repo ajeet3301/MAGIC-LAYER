@@ -11,8 +11,10 @@ import {
   Ungroup,
   Crosshair,
   Layers,
+  RefreshCw,
 } from 'lucide-react'
 import { useEditorStore } from '../../store/editorStore'
+import { useOCR } from '../../hooks/useOCR'
 
 interface LayerContextMenuProps {
   x: number
@@ -25,6 +27,8 @@ export default function LayerContextMenu({ x, y, layerId, onClose }: LayerContex
   const {
     layers,
     selectedLayerIds,
+    canvasWidth,
+    canvasHeight,
     darkMode,
     duplicateLayer,
     moveLayerOrder,
@@ -37,6 +41,8 @@ export default function LayerContextMenu({ x, y, layerId, onClose }: LayerContex
     updateLayer,
     removeSelectedLayers,
   } = useEditorStore()
+
+  const { extractText } = useOCR()
 
   const layer = layers.find((l) => l.id === layerId)
   if (!layer) return null
@@ -136,6 +142,17 @@ export default function LayerContextMenu({ x, y, layerId, onClose }: LayerContex
 
       <div className="h-px bg-zinc-200/20 my-1" />
 
+      {layer.imageData && (
+        <button
+          onClick={() => {
+            extractText(layer.imageData!, canvasWidth, canvasHeight)
+            onClose()
+          }}
+          className={itemCls}
+        >
+          <span className="flex items-center gap-2"><RefreshCw className="w-3.5 h-3.5" /> Re-run on this layer</span>
+        </button>
+      )}
       <button onClick={() => { mergeDownLayer(layerId); onClose() }} className={itemCls}>
         <span className="flex items-center gap-2"><Layers className="w-3.5 h-3.5" /> Merge Down</span>
       </button>
