@@ -29,7 +29,9 @@ import {
   extractColorPalette,
   searchStockPhotos,
   searchIcons,
+  vectorizeWithUnlimitedSvg,
 } from '../../ai'
+import { parseSvgToLayers } from '../../utils/svgToLayers'
 import type { IconResult, StockPhotoResult } from '../../ai/providers/types'
 import { useOCR } from '../../hooks/useOCR'
 import { preloadProjectFonts } from '../../utils/fonts'
@@ -58,6 +60,7 @@ export default function LeftSidebar({
 
   // AI Tool states
   const [aiImagePrompt, setAiImagePrompt] = useState('')
+  const [svgEndpointUrl, setSvgEndpointUrl] = useState(() => localStorage.getItem('ml_unlimited_svg_url') ?? '')
   const [copyTopic, setCopyTopic] = useState('')
   const [layoutPrompt, setLayoutPrompt] = useState('')
   const [paletteColors, setPaletteColors] = useState<string[]>([])
@@ -381,6 +384,58 @@ export default function LeftSidebar({
       return
     }
     await extractText(target.imageData, canvasWidth, canvasHeight)
+  }
+
+  const handleUnlimitedSvg = async (splitIntoLayers: boolean) => {
+    const target =
+      (selectedLayer?.type === 'image' || selectedLayer?.type === 'background') && selectedLayer.imageData
+        ? selectedLayer
+        : layers.find((l) => l.imageData)
+    if (!target?.imageData) {
+      showToast('Select an image layer to vectorize', 'info')
+      return
+    }
+    const ctrl = new AbortController()
+    abortCtrlRef.current = ctrl
+    try {
+      setAiBusyLabel('Vectorizing to SVG…')
+      localStorage.setItem('ml_unlimited_svg_url', svgEndpointUrl.trim())
+      const { svg, provider } = await vectorizeWithUnlimitedSvg(
+        target.imageData,
+        svgEndpointUrl,
+        ctrl.signal
+      )
+      if (splitIntoLayers) {
+        const parsed = parseSvgToLayers(svg, target.x, target.y, target.width, target.height)
+        if (parsed.length > 0) {
+          parsed.forEach((l) => addLayer(l))
+          setSelectedLayerId(parsed[parsed.length - 1].id)
+          showToast(`Split into ${parsed.length} vector layers (${provider})`, 'success')
+          return
+        }
+      }
+      const id = `svg-${Date.now()}`
+      addLayer({
+        id,
+        name: `${target.name} (SVG)`,
+        type: 'svg',
+        svgData: svg,
+        visible: true,
+        locked: false,
+        opacity: 1,
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: target.height,
+        rotation: 0,
+      })
+      setSelectedLayerId(id)
+      showToast(`Created SVG layer via ${provider}`, 'success')
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') showToast('SVG vectorization failed', 'error')
+    } finally {
+      setAiBusyLabel(null)
+    }
   }
 
   const tabs: { id: SidebarTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -720,6 +775,37 @@ export default function LeftSidebar({
                   className="flex-1 py-1 rounded bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800"
                 >
                   4x Upscale
+                </button>
+              </div>
+            </div>
+
+            {/* Image to SVG (Baidu Unlimited-SVG) */}
+            <div className="p-2.5 rounded-lg border border-neutral-200/30 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Shapes className="w-3.5 h-3.5 text-indigo-500" />
+                Image → SVG (Unlimited-SVG)
+              </div>
+              <input
+                type="url"
+                value={svgEndpointUrl}
+                onChange={(e) => setSvgEndpointUrl(e.target.value)}
+                placeholder="Optional Colab https://...trycloudflare.com"
+                className="w-full text-[11px] p-1.5 rounded border border-neutral-300 bg-transparent outline-none"
+              />
+              <div className="flex gap-1.5">
+                <button
+                  onClick={() => handleUnlimitedSvg(false)}
+                  disabled={Boolean(aiBusyLabel)}
+                  className="flex-1 py-1 rounded bg-indigo-600 text-white text-[11px] font-medium hover:bg-indigo-700"
+                >
+                  Add SVG Layer
+                </button>
+                <button
+                  onClick={() => handleUnlimitedSvg(true)}
+                  disabled={Boolean(aiBusyLabel)}
+                  className="flex-1 py-1 rounded bg-indigo-700 text-white text-[11px] font-medium hover:bg-indigo-800"
+                >
+                  Split Vectors
                 </button>
               </div>
             </div>

@@ -5,6 +5,7 @@ import { groqTextProvider } from './providers/groq'
 import { geminiTextProvider } from './providers/gemini'
 import { openRouterTextProvider } from './providers/openrouter'
 import { searchStockPhotos, searchIcons } from './providers/stock'
+import { vectorizeWithUnlimitedSvg } from './providers/unlimitedSvg'
 import type { LayerItem } from '../types'
 
 let workerInstance: Worker | null = null
@@ -272,4 +273,4 @@ export async function extractColorPalette(imageDataUrl: string, count = 6): Prom
   return res.colors
 }
 
-export { searchStockPhotos, searchIcons }
+export { searchStockPhotos, searchIcons, vectorizeWithUnlimitedSvg }
