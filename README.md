@@ -65,3 +65,8 @@ Magic Layer works **with zero API keys** using Pollinations.ai, Iconify, Picsum,
 | `VITE_OPENROUTER_API_KEY` | OpenRouter free models | https://openrouter.ai/keys |
 | `VITE_PEXELS_API_KEY` | Pexels Stock Photos | https://www.pexels.com/api/ |
 | `VITE_UNSPLASH_ACCESS_KEY` | Unsplash Stock Photos | https://unsplash.com/developers |
+
+## Contributors
+
+- **ajeet3301** — Creator & Maintainer
+- **Claude** (Anthropic) — AI Engineering & Architecture Contributor
